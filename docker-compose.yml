@@ -11,6 +11,27 @@ x-node-security: &node-security
   tmpfs:
     - /tmp:size=64m,mode=1777
 
+# The server and the Telegram bot run from one image, and the gallery and the
+# administration application from another. Each service still has its own
+# container, process, health check, and lifecycle.
+x-app-image: &app-image
+  platform: linux/amd64
+  image: ghcr.io/mateuszsikora/home-gallery-app:${HOME_GALLERY_IMAGE_TAG:-latest}
+  build:
+    context: .
+    dockerfile: Dockerfile
+    target: app
+    args:
+      BUILD_VERSION: ${HOME_GALLERY_IMAGE_TAG:-development}
+
+x-web-image: &web-image
+  platform: linux/amd64
+  image: ghcr.io/mateuszsikora/home-gallery-web:${HOME_GALLERY_IMAGE_TAG:-latest}
+  build:
+    context: .
+    dockerfile: Dockerfile
+    target: web
+
 x-web-security: &web-security
   read_only: true
   # nginx resolves `server` per request through Docker's embedded DNS. By
@@ -31,15 +52,9 @@ x-web-security: &web-security
 
 services:
   server:
-    <<: *node-security
-    platform: linux/amd64
-    image: ghcr.io/mateuszsikora/home-gallery-server:${HOME_GALLERY_IMAGE_TAG:-latest}
-    build:
-      context: .
-      dockerfile: Dockerfile
-      target: server
-      args:
-        BUILD_VERSION: ${HOME_GALLERY_IMAGE_TAG:-development}
+    <<: [*node-security, *app-image]
+    working_dir: /app/apps/server
+    command: ['node', 'dist/main.js']
     environment:
       NODE_ENV: production
       HOME_GALLERY_INGESTION_TOKEN: ${HOME_GALLERY_INGESTION_TOKEN:?Set HOME_GALLERY_INGESTION_TOKEN}
@@ -81,13 +96,9 @@ services:
       start_period: 20s
 
   gallery:
-    <<: *web-security
-    platform: linux/amd64
-    image: ghcr.io/mateuszsikora/home-gallery-gallery:${HOME_GALLERY_IMAGE_TAG:-latest}
-    build:
-      context: .
-      dockerfile: Dockerfile
-      target: gallery
+    <<: [*web-security, *web-image]
+    environment:
+      HOME_GALLERY_WEB_BUNDLE: gallery
     ports:
       - '${HOME_GALLERY_HTTP_BIND_ADDRESS:-0.0.0.0}:${HOME_GALLERY_GALLERY_PORT:-3010}:8080'
     depends_on:
@@ -104,13 +115,9 @@ services:
       start_period: 10s
 
   admin:
-    <<: *web-security
-    platform: linux/amd64
-    image: ghcr.io/mateuszsikora/home-gallery-admin:${HOME_GALLERY_IMAGE_TAG:-latest}
-    build:
-      context: .
-      dockerfile: Dockerfile
-      target: admin
+    <<: [*web-security, *web-image]
+    environment:
+      HOME_GALLERY_WEB_BUNDLE: admin
     ports:
       - '${HOME_GALLERY_HTTP_BIND_ADDRESS:-0.0.0.0}:${HOME_GALLERY_ADMIN_PORT:-3011}:8080'
     depends_on:
@@ -127,13 +134,9 @@ services:
       start_period: 10s
 
   telegram-bot:
-    <<: *node-security
-    platform: linux/amd64
-    image: ghcr.io/mateuszsikora/home-gallery-telegram-bot:${HOME_GALLERY_IMAGE_TAG:-latest}
-    build:
-      context: .
-      dockerfile: Dockerfile
-      target: telegram-bot
+    <<: [*node-security, *app-image]
+    working_dir: /app/apps/telegram-bot
+    command: ['node', 'dist/main.js']
     environment:
       NODE_ENV: production
       HOME_GALLERY_TELEGRAM_BOT_TOKEN: ${HOME_GALLERY_TELEGRAM_BOT_TOKEN:?Set HOME_GALLERY_TELEGRAM_BOT_TOKEN}

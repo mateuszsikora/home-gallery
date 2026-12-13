@@ -83,7 +83,7 @@ Then start the stack:
 bash infra/deploy.sh
 ```
 
-`deploy.sh` is the supported path: it validates `.env`, requires mode `600`, pins the Compose project name to `home-gallery`, pulls the configured image tag, and waits for the health checks. The images are public GHCR packages, so no registry login is needed.
+`deploy.sh` is the supported path: it validates `.env`, requires mode `600`, pins the Compose project name to `home-gallery`, pulls the configured image tag, and waits for the health checks. The stack runs from two images — `home-gallery-app` for the API server and the Telegram bot, `home-gallery-web` for the gallery and the administration application — both public GHCR packages, so no registry login is needed.
 
 The underlying command for the default profile, if you prefer to see it spelled out:
 

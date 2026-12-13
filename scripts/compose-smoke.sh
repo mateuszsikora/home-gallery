@@ -66,10 +66,32 @@ fi
 dc config --quiet
 UP_OPTIONS=(-d --wait --wait-timeout 180)
 if [[ "${HOME_GALLERY_SMOKE_SKIP_BUILD:-0}" != "1" ]]; then
-  dc build telegram-bot
   UP_OPTIONS+=(--build)
 fi
 dc up "${UP_OPTIONS[@]}" server gallery admin
+
+# The Telegram bot shares the server's image but cannot start here without a
+# real BotFather token. Load its modules from its own working directory
+# instead, which proves the image carries the bot and everything it imports.
+if ! dc run --rm --no-deps --entrypoint node telegram-bot \
+  --input-type=module -e "await import('./dist/index.js')"; then
+  echo "ERROR: The app image cannot load the Telegram bot." >&2
+  exit 1
+fi
+
+# Both web services run the same image; a missing or unknown bundle name must
+# stop the container instead of serving an empty or wrong application.
+for bundle in '' unknown; do
+  if BUNDLE_OUTPUT=$(dc run --rm --no-deps \
+    --env "HOME_GALLERY_WEB_BUNDLE=$bundle" gallery nginx -t 2>&1); then
+    echo "ERROR: The web image accepted HOME_GALLERY_WEB_BUNDLE='$bundle'." >&2
+    exit 1
+  fi
+  if ! grep -q 'HOME_GALLERY_WEB_BUNDLE must be gallery or admin' <<<"$BUNDLE_OUTPUT"; then
+    echo "ERROR: The web image did not explain its refusal: $BUNDLE_OUTPUT" >&2
+    exit 1
+  fi
+done
 
 curl --fail --silent --show-error "http://127.0.0.1:$HOME_GALLERY_API_PORT/health" |
   grep -q '"status":"ok"'
