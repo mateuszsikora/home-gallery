@@ -17,7 +17,8 @@ x-web-security: &web-security
   # default that DNS forwards a name it does not know to the host's resolvers,
   # so while the server container is absent a LAN host that happens to be
   # called `server` could receive proxied API traffic. An explicit ndots option
-  # makes Docker answer unknown single-label names locally instead.
+  # makes Docker answer unknown single-label names locally instead. The comment
+  # above `resolver` in docker/web.conf points here; keep the two in step.
   dns_opt:
     - ndots:1
   restart: unless-stopped

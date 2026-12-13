@@ -395,9 +395,11 @@ read -r -a WEB_CONTAINER_IDS <<<"$(dc ps --quiet gallery admin | tr '\n' ' ')"
 WEB_CONTAINERS_BEFORE=$(docker inspect --format '{{.Id}} {{.State.StartedAt}}' \
   "${WEB_CONTAINER_IDS[@]}" | sort)
 # Without an explicit ndots option, Docker forwards the bare name `server` to
-# the host's resolvers whenever the server container is absent.
+# the host's resolvers whenever the server container is absent. This checks the
+# option is in effect; proving Docker then keeps the name local would need a
+# fake upstream DNS, which was verified by hand (see pull request #111).
 for service in gallery admin; do
-  if ! dc exec -T "$service" grep -q 'ndots:1' /etc/resolv.conf; then
+  if ! dc exec -T "$service" grep -Eq '^options( .*)? ndots:1( |$)' /etc/resolv.conf; then
     echo "ERROR: $service may forward the server's name to external DNS." >&2
     exit 1
   fi
