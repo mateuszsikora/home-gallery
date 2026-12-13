@@ -70,12 +70,20 @@ if [[ "${HOME_GALLERY_SMOKE_SKIP_BUILD:-0}" != "1" ]]; then
 fi
 dc up "${UP_OPTIONS[@]}" server gallery admin
 
-# The Telegram bot shares the server's image but cannot start here without a
-# real BotFather token. Load its modules from its own working directory
-# instead, which proves the image carries the bot and everything it imports.
-if ! dc run --rm --no-deps --entrypoint node telegram-bot \
-  --input-type=module -e "await import('./dist/index.js')"; then
-  echo "ERROR: The app image cannot load the Telegram bot." >&2
+# The Telegram bot shares the server's image but cannot connect here without a
+# real BotFather token. Run the service exactly as Compose defines it, with its
+# own working directory and command, and a token that fails validation: the
+# bot's own configuration error proves the container started the bot, with
+# every module it imports, rather than the server or nothing at all.
+if BOT_OUTPUT=$(dc run --rm --no-deps \
+  --env HOME_GALLERY_TELEGRAM_BOT_TOKEN=invalid telegram-bot 2>&1); then
+  echo "ERROR: The Telegram bot accepted an invalid token: $BOT_OUTPUT" >&2
+  exit 1
+fi
+if ! grep -q 'Invalid Home Gallery Telegram bot configuration' <<<"$BOT_OUTPUT" ||
+  ! grep -q 'HOME_GALLERY_TELEGRAM_BOT_TOKEN: Must be a valid Telegram bot token' \
+    <<<"$BOT_OUTPUT"; then
+  echo "ERROR: The telegram-bot service did not run the bot: $BOT_OUTPUT" >&2
   exit 1
 fi
 
