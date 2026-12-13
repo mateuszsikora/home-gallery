@@ -25,9 +25,20 @@ dc() {
     "$@"
 }
 
+# Containers started outside Compose to hold network addresses; they have to go
+# before `down` can remove the network.
+ADDRESS_PLACEHOLDERS=()
+remove_address_placeholders() {
+  if ((${#ADDRESS_PLACEHOLDERS[@]} > 0)); then
+    docker rm --force "${ADDRESS_PLACEHOLDERS[@]}" >/dev/null 2>&1 || true
+    ADDRESS_PLACEHOLDERS=()
+  fi
+}
+
 cleanup() {
   local status=$?
 
+  remove_address_placeholders
   if ((status != 0)); then
     dc ps --all || true
     dc logs --tail 100 server gallery admin 2>&1 || true
@@ -352,6 +363,79 @@ if [[ "$RESTARTED_SESSION_STATUS" != "401" ]]; then
   echo "ERROR: Administration session survived a server restart." >&2
   exit 1
 fi
+
+# A restarted server can come back on a different address: Docker hands a
+# starting container the lowest free address on the network. The web
+# containers must follow it without being restarted themselves.
+container_address() {
+  docker inspect --format \
+    '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$1"
+}
+
+wait_for_proxied_health() {
+  # Usage: wait_for_proxied_health <port> <name>
+  for _ in $(seq 1 30); do
+    if curl --fail --silent --output /dev/null "http://127.0.0.1:$1/health"; then
+      return 0
+    fi
+    sleep 1
+  done
+
+  echo "ERROR: $2 did not reach the API after the server changed address." >&2
+  return 1
+}
+
+SERVER_CONTAINER_ID=$(dc ps --quiet server)
+SERVER_NETWORK=$(docker inspect --format \
+  '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}' \
+  "$SERVER_CONTAINER_ID")
+OLD_SERVER_ADDRESS=$(container_address "$SERVER_CONTAINER_ID")
+read -r -a WEB_CONTAINER_IDS <<<"$(dc ps --quiet gallery admin | tr '\n' ' ')"
+WEB_CONTAINERS_BEFORE=$(docker inspect --format '{{.Id}} {{.State.StartedAt}}' \
+  "${WEB_CONTAINER_IDS[@]}")
+
+dc stop --timeout 15 server
+
+# The static application keeps loading while the API is gone.
+curl --fail --silent --show-error "http://127.0.0.1:$HOME_GALLERY_GALLERY_PORT/" |
+  grep -q '<title>Home Gallery</title>'
+
+# Occupy the freed address so the server cannot get it back. Run more than one
+# placeholder if a lower address was free.
+for _ in $(seq 1 8); do
+  PLACEHOLDER_ID=$(docker run --detach --rm --platform linux/amd64 \
+    --network "$SERVER_NETWORK" alpine:3.23 sleep 600)
+  ADDRESS_PLACEHOLDERS+=("$PLACEHOLDER_ID")
+  if [[ "$(container_address "$PLACEHOLDER_ID")" == "$OLD_SERVER_ADDRESS" ]]; then
+    break
+  fi
+done
+
+dc up -d --wait --wait-timeout 120 server
+NEW_SERVER_ADDRESS=$(container_address "$(dc ps --quiet server)")
+if [[ "$NEW_SERVER_ADDRESS" == "$OLD_SERVER_ADDRESS" ]]; then
+  echo "ERROR: Test precondition failed: the server kept $OLD_SERVER_ADDRESS." >&2
+  exit 1
+fi
+echo "Server moved from $OLD_SERVER_ADDRESS to $NEW_SERVER_ADDRESS."
+
+wait_for_proxied_health "$HOME_GALLERY_GALLERY_PORT" 'The gallery'
+wait_for_proxied_health "$HOME_GALLERY_ADMIN_PORT" 'The administration application'
+curl --fail --silent --show-error \
+  "http://127.0.0.1:$HOME_GALLERY_GALLERY_PORT/api/playlist" |
+  grep -q "$MEDIA_ID"
+curl --fail --silent --show-error \
+  "http://127.0.0.1:$HOME_GALLERY_ADMIN_PORT/api/admin/auth" |
+  grep -q '"passwordConfigured":true'
+
+read -r -a WEB_CONTAINER_IDS <<<"$(dc ps --quiet gallery admin | tr '\n' ' ')"
+WEB_CONTAINERS_AFTER=$(docker inspect --format '{{.Id}} {{.State.StartedAt}}' \
+  "${WEB_CONTAINER_IDS[@]}")
+if [[ "$WEB_CONTAINERS_AFTER" != "$WEB_CONTAINERS_BEFORE" ]]; then
+  echo "ERROR: A web container was restarted or recreated during the test." >&2
+  exit 1
+fi
+remove_address_placeholders
 
 "$REPOSITORY_ROOT/infra/backup.sh"
 BACKUP_PATH=$(find "$HOME_GALLERY_BACKUP_DIR" -maxdepth 1 \

@@ -202,7 +202,7 @@ cd "$HOME/home-gallery/infra"
 bash backup.sh
 ```
 
-`backup.sh` records whether the server and bot are running, stops only those writers, archives the complete data volume, validates the tar archive, writes a SHA-256 checksum, and restores the previous service state. Gallery and administration pages may be briefly unavailable while the snapshot is taken.
+`backup.sh` records whether the server and bot are running, stops only those writers, archives the complete data volume, validates the tar archive, writes a SHA-256 checksum, and restores the previous service state. Gallery and administration pages may be briefly unavailable while the snapshot is taken. The restarted server can come back on a different address on the private network; the web containers resolve it per request and follow it within seconds. The script finishes by confirming that every web container that was running can reach the API again, and exits non-zero if one cannot, even though the archive is already complete.
 
 Defaults can be changed for one invocation:
 
@@ -310,7 +310,7 @@ Routine checks should cover:
 
 - **Compose reports a missing variable:** replace every credential placeholder and re-run `docker compose ... config --quiet`.
 - **The deploy script rejects `.env`:** run `chmod 600 .env`.
-- **The gallery or admin is unhealthy:** check the server health and the private `home-gallery` network first; both web health endpoints proxy the API.
+- **The gallery or admin is unhealthy:** check the server health and the private `home-gallery` network first; both web health endpoints proxy the API. The web containers resolve `server` through Docker's DNS on every request, caching the answer for 10 seconds, so a server that came back on a new address is picked up without restarting them. If an error log names an `upstream` address that `getent hosts server` inside the web container no longer returns, the image predates that behavior; upgrade it.
 - **The server cannot write data:** inspect volume ownership and confirm the container still runs as UID/GID `1000`.
 - **The bot exits:** validate the BotFather token and the ingestion credential, then inspect bot logs.
 - **A contributor is stuck waiting:** confirm their request is listed under **Contributors** in the administration application and approve it there; the bot reports every contact it could not register.
