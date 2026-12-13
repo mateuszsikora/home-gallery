@@ -45,14 +45,21 @@ RUN apt-get update \
   && npm cache clean --force \
   && rm -rf /var/lib/apt/lists/*
 
-FROM production-dependencies AS server
+# One image carries both Node applications. Compose runs the server and the
+# Telegram bot from it as separate services, each with its own working
+# directory and command, so they keep separate processes, lifecycles, and
+# health checks and still talk to each other only through the HTTP API. The
+# defaults below start the server.
+FROM production-dependencies AS app
 
 ARG BUILD_VERSION=0.0.0
 ENV HOME_GALLERY_VERSION=${BUILD_VERSION}
 
-COPY --from=build /app/apps/server/dist apps/server/dist
+COPY --from=build /app/packages/api-client/dist packages/api-client/dist
 COPY --from=build /app/packages/config/dist packages/config/dist
 COPY --from=build /app/packages/shared-types/dist packages/shared-types/dist
+COPY --from=build /app/apps/server/dist apps/server/dist
+COPY --from=build /app/apps/telegram-bot/dist apps/telegram-bot/dist
 
 RUN mkdir -p /var/lib/home-gallery && chown node:node /var/lib/home-gallery
 
@@ -62,28 +69,14 @@ EXPOSE 3012
 
 CMD ["node", "dist/main.js"]
 
-FROM production-dependencies AS telegram-bot
-
-COPY --from=build /app/apps/telegram-bot/dist apps/telegram-bot/dist
-COPY --from=build /app/packages/api-client/dist packages/api-client/dist
-COPY --from=build /app/packages/config/dist packages/config/dist
-COPY --from=build /app/packages/shared-types/dist packages/shared-types/dist
-
-USER node
-WORKDIR /app/apps/telegram-bot
-
-CMD ["node", "dist/main.js"]
-
-FROM nginxinc/nginx-unprivileged:1.31-alpine AS gallery
+# One image carries both static bundles behind the same nginx configuration.
+# HOME_GALLERY_WEB_BUNDLE (gallery or admin) picks the one a container serves;
+# docker/web-bundle.sh checks it at start-up and refuses anything else.
+FROM nginxinc/nginx-unprivileged:1.31-alpine AS web
 
 COPY docker/web.conf /etc/nginx/conf.d/default.conf
-COPY --from=build /app/apps/frontend/dist /usr/share/nginx/html
-
-EXPOSE 8080
-
-FROM nginxinc/nginx-unprivileged:1.31-alpine AS admin
-
-COPY docker/web.conf /etc/nginx/conf.d/default.conf
-COPY --from=build /app/apps/admin/dist /usr/share/nginx/html
+COPY --chmod=755 docker/web-bundle.sh /docker-entrypoint.d/05-home-gallery-web-bundle.sh
+COPY --from=build /app/apps/frontend/dist /usr/share/nginx/html/gallery
+COPY --from=build /app/apps/admin/dist /usr/share/nginx/html/admin
 
 EXPOSE 8080

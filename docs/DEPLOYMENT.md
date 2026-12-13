@@ -1,6 +1,6 @@
 # Production Deployment
 
-Home Gallery ships as four `linux/amd64` application images and one isolated Docker Compose project. The default trusted-LAN profile exposes ports `3010` for the gallery, `3011` for the administration application, and `3012` for the API. An optional TLS profile adds Caddy 2.11.4, exposes only ports 80 and 443 beyond the host, and binds the three plain-HTTP ports to loopback. The web containers proxy API and media requests over the private Compose network, so browser administration sessions stay same-origin and no production CORS allowlist is required.
+Home Gallery ships as two `linux/amd64` application images and one isolated Docker Compose project. `home-gallery-app` carries the API server and the Telegram bot, and Compose runs it as two services, `server` and `telegram-bot`, each with its own working directory, command, container, and health check. `home-gallery-web` carries the gallery and the administration bundles behind one nginx configuration, and Compose runs it as two services, `gallery` and `admin`, whose `HOME_GALLERY_WEB_BUNDLE` setting picks the bundle each one serves. The default trusted-LAN profile exposes ports `3010` for the gallery, `3011` for the administration application, and `3012` for the API. An optional TLS profile adds Caddy 2.11.4, exposes only ports 80 and 443 beyond the host, and binds the three plain-HTTP ports to loopback. The web containers proxy API and media requests over the private Compose network, so browser administration sessions stay same-origin and no production CORS allowlist is required.
 
 ## Prerequisites
 
@@ -129,7 +129,7 @@ The administration password is rotated from the administration application inste
 
 ### Recovering a forgotten administration password
 
-The password lives in the gallery database, not in the deployment configuration, so recovery means clearing its row. The server image already carries the SQLite driver, so this needs no additional download. On the deployment host:
+The password lives in the gallery database, not in the deployment configuration, so recovery means clearing its row. The app image already carries the SQLite driver, so this needs no additional download. On the deployment host:
 
 ```bash
 docker compose --project-name home-gallery --env-file .env run --rm --no-deps \
@@ -274,12 +274,29 @@ Display images use a separate background worker, with one encode at a time for b
 
 Files named `<id>.display-v1-<edge>.webp` live alongside the normalized images in `media/`. Backup and restore already archive that complete directory, including these files. Deleting a media item removes its variants; a concurrent encode checks for deletion before and after publication. Missing derivatives are regenerated on restart without re-uploading. To reclaim derivative storage, stop the server before removing only `*.display-v1-*.webp`; startup will recreate them. Do not modify variant bytes in place: the URL and immutable ETag identify the v1 recipe, which future recipe changes must version. Failed deletion is logged for operator cleanup. Capacity planning must include up to three additional WebP files per photo (at most about 11.9 million extra pixels for a square source, fewer for other aspect ratios); actual compressed bytes depend on content. See [policy and measurements](DISPLAY_VARIANTS.md).
 
+### Upgrading to the two-image release
+
+Releases before the one that closed [#112](https://github.com/mateuszsikora/home-gallery/issues/112) were published as four images: `home-gallery-server`, `home-gallery-telegram-bot`, `home-gallery-gallery`, and `home-gallery-admin`. From that release on, only `home-gallery-app` and `home-gallery-web` receive new tags. Both still carry the same `sha-<12-character-commit>` and `latest` tags, so one `HOME_GALLERY_IMAGE_TAG` still pins the whole stack. The old packages keep the tags they already have and are not deleted, so earlier releases stay available for rollback.
+
+The image names live in `docker-compose.yml`, not in `.env`, so raising the tag alone does not cross this boundary: with the old Compose file, a newer tag points at old image names that never receive it, and the pull fails. Replace the deployment directory's `docker-compose.yml` with the one from the release you deploy. If you maintain your own copy of the Compose file instead, make these changes to it:
+
+| Service        | Image                                            | Also set                                                                   |
+| -------------- | ------------------------------------------------ | -------------------------------------------------------------------------- |
+| `server`       | `home-gallery-server` → `home-gallery-app`       | `working_dir: /app/apps/server`, `command: ['node', 'dist/main.js']`       |
+| `telegram-bot` | `home-gallery-telegram-bot` → `home-gallery-app` | `working_dir: /app/apps/telegram-bot`, `command: ['node', 'dist/main.js']` |
+| `gallery`      | `home-gallery-gallery` → `home-gallery-web`      | `environment: HOME_GALLERY_WEB_BUNDLE: gallery`                            |
+| `admin`        | `home-gallery-admin` → `home-gallery-web`        | `environment: HOME_GALLERY_WEB_BUNDLE: admin`                              |
+
+Service names, ports, the volume, the network, health checks, and container hardening are unchanged, so the TLS profile, `backup.sh`, and `restore.sh` need nothing. A `build:` section that names `target: server`, `telegram-bot`, `gallery`, or `admin` must name `target: app` or `target: web` instead. Without `HOME_GALLERY_WEB_BUNDLE`, a web container refuses to start and logs `HOME_GALLERY_WEB_BUNDLE must be gallery or admin`. The `working_dir` and `command` entries match the image's defaults for the server; set them for both services anyway, because without them the bot container runs the API server instead of the bot.
+
+A tag from before the two-image release exists only under the four old image names. To roll back across that boundary, restore the `docker-compose.yml` that the older release shipped with as well as setting its tag: the current Compose file asks for `home-gallery-app` and `home-gallery-web`, which never received that tag. Rolling forward again means putting the current Compose file back.
+
 ## Continuous integration
 
 On every successful push to `main`, CI:
 
 1. runs formatting, linting, type checking, unit tests, builds, and the Compose smoke test;
-2. publishes the four GHCR images for `linux/amd64` as `latest` and `sha-*`.
+2. publishes the two GHCR images, `home-gallery-app` and `home-gallery-web`, for `linux/amd64` as `latest` and `sha-*`.
 
 Image publishing uses the job-scoped `GITHUB_TOKEN`, so it needs no additional secrets.
 
@@ -311,6 +328,7 @@ Routine checks should cover:
 - **Compose reports a missing variable:** replace every credential placeholder and re-run `docker compose ... config --quiet`.
 - **The deploy script rejects `.env`:** run `chmod 600 .env`.
 - **The gallery or admin is unhealthy:** check the server health and the private `home-gallery` network first; both web health endpoints proxy the API. The web containers resolve `server` through Docker's DNS on every request, caching the answer for 10 seconds, so a server that came back on a new address is picked up without restarting them. They also set `ndots:1`, which makes Docker answer an unknown bare `server` itself instead of forwarding it to your LAN's DNS while the server container is absent. A web log may name the old `upstream` address for those few seconds after a move. If it keeps doing so, check the image with `docker exec <web-container> grep -n 'resolver 127.0.0.11' /etc/nginx/conf.d/default.conf`; no match means the image predates that behavior, so upgrade it.
+- **A web container exits at start with `HOME_GALLERY_WEB_BUNDLE must be gallery or admin`:** its Compose service does not say which bundle to serve. Use the repository's `docker-compose.yml`, or add the setting as described in [Upgrading to the two-image release](#upgrading-to-the-two-image-release).
 - **The server cannot write data:** inspect volume ownership and confirm the container still runs as UID/GID `1000`.
 - **The bot exits:** validate the BotFather token and the ingestion credential, then inspect bot logs.
 - **A contributor is stuck waiting:** confirm their request is listed under **Contributors** in the administration application and approve it there; the bot reports every contact it could not register.

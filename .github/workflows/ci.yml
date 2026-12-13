@@ -91,14 +91,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: server
-            image: home-gallery-server
-          - target: gallery
-            image: home-gallery-gallery
-          - target: admin
-            image: home-gallery-admin
-          - target: telegram-bot
-            image: home-gallery-telegram-bot
+          # The server and the Telegram bot run from the app image; the gallery
+          # and the administration application from the web image.
+          - target: app
+            image: home-gallery-app
+          - target: web
+            image: home-gallery-web
     env:
       DOCKER_METADATA_SHORT_SHA_LENGTH: 12
     steps:
