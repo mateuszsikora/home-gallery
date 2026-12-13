@@ -375,7 +375,8 @@ container_address() {
 wait_for_proxied_health() {
   # Usage: wait_for_proxied_health <port> <name>
   for _ in $(seq 1 30); do
-    if curl --fail --silent --output /dev/null "http://127.0.0.1:$1/health"; then
+    if curl --fail --silent --max-time 5 --output /dev/null \
+      "http://127.0.0.1:$1/health"; then
       return 0
     fi
     sleep 1
@@ -392,7 +393,15 @@ SERVER_NETWORK=$(docker inspect --format \
 OLD_SERVER_ADDRESS=$(container_address "$SERVER_CONTAINER_ID")
 read -r -a WEB_CONTAINER_IDS <<<"$(dc ps --quiet gallery admin | tr '\n' ' ')"
 WEB_CONTAINERS_BEFORE=$(docker inspect --format '{{.Id}} {{.State.StartedAt}}' \
-  "${WEB_CONTAINER_IDS[@]}")
+  "${WEB_CONTAINER_IDS[@]}" | sort)
+# Without an explicit ndots option, Docker forwards the bare name `server` to
+# the host's resolvers whenever the server container is absent.
+for service in gallery admin; do
+  if ! dc exec -T "$service" grep -q 'ndots:1' /etc/resolv.conf; then
+    echo "ERROR: $service may forward the server's name to external DNS." >&2
+    exit 1
+  fi
+done
 
 dc stop --timeout 15 server
 
@@ -430,7 +439,7 @@ curl --fail --silent --show-error \
 
 read -r -a WEB_CONTAINER_IDS <<<"$(dc ps --quiet gallery admin | tr '\n' ' ')"
 WEB_CONTAINERS_AFTER=$(docker inspect --format '{{.Id}} {{.State.StartedAt}}' \
-  "${WEB_CONTAINER_IDS[@]}")
+  "${WEB_CONTAINER_IDS[@]}" | sort)
 if [[ "$WEB_CONTAINERS_AFTER" != "$WEB_CONTAINERS_BEFORE" ]]; then
   echo "ERROR: A web container was restarted or recreated during the test." >&2
   exit 1

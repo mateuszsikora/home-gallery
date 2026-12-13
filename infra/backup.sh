@@ -136,15 +136,13 @@ echo "Backup verified: $ARCHIVE_PATH"
 # only confirms it, so a proxy that cannot reach the API fails the job instead
 # of going unnoticed. The archive above is complete either way.
 web_reaches_api() {
-  dc exec -T "$1" wget -q -O /dev/null http://127.0.0.1:8080/health
+  dc exec -T "$1" wget -q -T 5 -O /dev/null http://127.0.0.1:8080/health
 }
 if [[ "$SERVER_WAS_RUNNING" == true ]] && ((${#RUNNING_WEB_SERVICES[@]} > 0)); then
+  WEB_CHECK_DEADLINE=$((SECONDS + 60))
   for service in "${RUNNING_WEB_SERVICES[@]}"; do
-    for attempt in $(seq 1 30); do
-      if web_reaches_api "$service" >/dev/null 2>&1; then
-        break
-      fi
-      if ((attempt == 30)); then
+    until web_reaches_api "$service" >/dev/null 2>&1; do
+      if ((SECONDS >= WEB_CHECK_DEADLINE)); then
         echo "ERROR: $service cannot reach the API after the backup. The archive is intact." >&2
         exit 1
       fi
