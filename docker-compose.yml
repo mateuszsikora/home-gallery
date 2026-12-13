@@ -13,6 +13,14 @@ x-node-security: &node-security
 
 x-web-security: &web-security
   read_only: true
+  # nginx resolves `server` per request through Docker's embedded DNS. By
+  # default that DNS forwards a name it does not know to the host's resolvers,
+  # so while the server container is absent a LAN host that happens to be
+  # called `server` could receive proxied API traffic. An explicit ndots option
+  # makes Docker answer unknown single-label names locally instead. The comment
+  # above `resolver` in docker/web.conf points here; keep the two in step.
+  dns_opt:
+    - ndots:1
   restart: unless-stopped
   security_opt:
     - no-new-privileges:true
@@ -153,8 +161,9 @@ services:
     volumes:
       - home-gallery-data:/data
       - ${HOME_GALLERY_BACKUP_DIR:-./backups}:/backups
-    networks:
-      - home-gallery
+    # Archiving needs no network, and staying off the application network keeps
+    # this container from taking an address the server is about to need.
+    network_mode: none
     restart: 'no'
 
 volumes:
