@@ -31,14 +31,20 @@ jobs:
       - name: Check Node.js version pins
         run: |
           version="$(cat .nvmrc)"
-          engines="$(node -p "require('./package.json').engines.node")"
           status=0
           if grep -E '^FROM node:' Dockerfile | grep -vq "^FROM node:${version}-"; then
             echo "::error file=Dockerfile::Every node base image must use the .nvmrc version ${version}."
             status=1
           fi
-          if [ "$engines" != ">=${version} <$(( ${version%%.*} + 1 ))" ]; then
-            echo "::error file=package.json::engines.node is '${engines}', expected the .nvmrc version ${version} as its floor."
+          expected=">=${version} <$(( ${version%%.*} + 1 ))"
+          engines="$(node -p "require('./package.json').engines.node")"
+          if [ "$engines" != "$expected" ]; then
+            echo "::error file=package.json::engines.node is '${engines}', expected '${expected}' from .nvmrc."
+            status=1
+          fi
+          locked="$(node -p "require('./package-lock.json').packages[''].engines?.node")"
+          if [ "$locked" != "$expected" ]; then
+            echo "::error file=package-lock.json::engines.node is '${locked}', expected '${expected}' from .nvmrc."
             status=1
           fi
           exit "$status"
