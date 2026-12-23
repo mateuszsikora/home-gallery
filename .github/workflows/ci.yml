@@ -32,10 +32,25 @@ jobs:
         run: |
           version="$(cat .nvmrc)"
           status=0
-          if grep -E '^FROM node:' Dockerfile | grep -vq "^FROM node:${version}-"; then
-            echo "::error file=Dockerfile::Every node base image must use the .nvmrc version ${version}."
+          # Print every node base image, with or without flags and a registry, but not stage references.
+          images="$(awk '
+            toupper($1) == "FROM" {
+              i = 2
+              while ($i ~ /^--/) i++
+              if (!(tolower($i) in stages) && $i ~ /(^|\/)node([:@][^\/]*)?$/) print $i
+              if (toupper($(i + 1)) == "AS") stages[tolower($(i + 2))]
+            }
+          ' Dockerfile)"
+          if [ -z "$images" ]; then
+            echo "::error file=Dockerfile::No node base image found to compare with the .nvmrc version ${version}."
             status=1
           fi
+          for image in $images; do
+            if [[ "${image##*/}" != "node:${version}-"* ]]; then
+              echo "::error file=Dockerfile::Base image '${image}' must use the .nvmrc version ${version}."
+              status=1
+            fi
+          done
           expected=">=${version} <$(( ${version%%.*} + 1 ))"
           engines="$(node -p "require('./package.json').engines.node")"
           if [ "$engines" != "$expected" ]; then
