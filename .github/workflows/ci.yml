@@ -35,6 +35,7 @@ jobs:
           # Print every node base image, with or without flags and a registry, but not stage references.
           images="$(awk '
             toupper($1) == "FROM" {
+              gsub(/["\047]/, "")
               i = 2
               while ($i ~ /^--/) i++
               if (!(tolower($i) in stages) && $i ~ /(^|\/)node([:@][^\/]*)?$/) print $i
