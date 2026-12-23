@@ -8,7 +8,7 @@ The optional `preloadImage` integration hook receives `(url, signal, { image, ba
 
 ## Reproduce
 
-With Node.js 26.15.0 or newer 26.x and dependencies installed:
+With Node.js 26.15.1 or newer 26.x and dependencies installed:
 
 ```bash
 npx vitest run apps/frontend/test/gallery.test.tsx
