@@ -20,8 +20,8 @@ import {
   storeTestMedia,
 } from './helpers.js';
 
-// Encoding real photos can exceed the default 5 s timeout on a loaded machine.
-describe('display variants', { timeout: 30_000 }, () => {
+// Encoding 6-megapixel images can exceed the default 5 s timeout on a loaded machine.
+describe('display variants', { timeout: 60_000 }, () => {
   let directory: string;
   let app: FastifyInstance;
   beforeEach(async () => {
