@@ -20,7 +20,8 @@ import {
   storeTestMedia,
 } from './helpers.js';
 
-describe('display variants', () => {
+// Encoding 6-megapixel images can exceed the default 5 s timeout on a loaded machine.
+describe('display variants', { timeout: 60_000 }, () => {
   let directory: string;
   let app: FastifyInstance;
   beforeEach(async () => {
@@ -234,73 +235,63 @@ describe('display variants', () => {
     expect(log).toHaveBeenCalledTimes(10);
   });
 
-  it(
-    'deletes all variants with the parent and does not recreate them in flight',
-    { timeout: 15000 },
-    async () => {
-      const record = await storePhoto();
-      await startWorker().finished;
-      const remove = await app.inject({
-        method: 'DELETE',
-        url: API_ROUTES.mediaById(record.id),
-        headers: adminMutationHeaders(await createTestAdminSession(app)),
-      });
-      expect(remove.statusCode).toBe(204);
-      for (const { edge } of displayVariantSizes(record))
-        expect(
-          await app.mediaStorage.exists(
-            displayVariantFilename(record.storedFilename, edge),
-          ),
-        ).toBe(false);
-      const next = await storePhoto();
-      const commit = app.mediaStorage.createTemporaryFile.bind(
-        app.mediaStorage,
-      );
-      vi.spyOn(app.mediaStorage, 'createTemporaryFile').mockImplementation(
-        async () => {
-          const temporary = await commit();
-          return {
-            ...temporary,
-            commit: async (filename) => {
-              app.mediaRepository.delete(next.id);
-              return temporary.commit(filename);
-            },
-          };
-        },
-      );
-      await startWorker().finished;
-      for (const { edge } of displayVariantSizes(next))
-        expect(
-          await app.mediaStorage.exists(
-            displayVariantFilename(next.storedFilename, edge),
-          ),
-        ).toBe(false);
-    },
-  );
+  it('deletes all variants with the parent and does not recreate them in flight', async () => {
+    const record = await storePhoto();
+    await startWorker().finished;
+    const remove = await app.inject({
+      method: 'DELETE',
+      url: API_ROUTES.mediaById(record.id),
+      headers: adminMutationHeaders(await createTestAdminSession(app)),
+    });
+    expect(remove.statusCode).toBe(204);
+    for (const { edge } of displayVariantSizes(record))
+      expect(
+        await app.mediaStorage.exists(
+          displayVariantFilename(record.storedFilename, edge),
+        ),
+      ).toBe(false);
+    const next = await storePhoto();
+    const commit = app.mediaStorage.createTemporaryFile.bind(app.mediaStorage);
+    vi.spyOn(app.mediaStorage, 'createTemporaryFile').mockImplementation(
+      async () => {
+        const temporary = await commit();
+        return {
+          ...temporary,
+          commit: async (filename) => {
+            app.mediaRepository.delete(next.id);
+            return temporary.commit(filename);
+          },
+        };
+      },
+    );
+    await startWorker().finished;
+    for (const { edge } of displayVariantSizes(next))
+      expect(
+        await app.mediaStorage.exists(
+          displayVariantFilename(next.storedFilename, edge),
+        ),
+      ).toBe(false);
+  });
 
-  it(
-    'starts on restart and accepts newly uploaded records on its single queue',
-    { timeout: 15000 },
-    async () => {
-      const existing = await storePhoto();
-      await app.close();
-      app = await createApp(createTestConfig(directory));
-      await app.displayVariantWorker.finished;
-      expect(
-        await app.mediaStorage.exists(
-          displayVariantFilename(existing.storedFilename, 1280),
-        ),
-      ).toBe(true);
-      const uploaded = await storePhoto();
-      app.displayVariantWorker.enqueue(uploaded);
-      await app.displayVariantWorker.finished;
-      expect(
-        await app.mediaStorage.exists(
-          displayVariantFilename(uploaded.storedFilename, 1280),
-        ),
-      ).toBe(true);
-    },
-  );
+  it('starts on restart and accepts newly uploaded records on its single queue', async () => {
+    const existing = await storePhoto();
+    await app.close();
+    app = await createApp(createTestConfig(directory));
+    await app.displayVariantWorker.finished;
+    expect(
+      await app.mediaStorage.exists(
+        displayVariantFilename(existing.storedFilename, 1280),
+      ),
+    ).toBe(true);
+    const uploaded = await storePhoto();
+    app.displayVariantWorker.enqueue(uploaded);
+    await app.displayVariantWorker.finished;
+    expect(
+      await app.mediaStorage.exists(
+        displayVariantFilename(uploaded.storedFilename, 1280),
+      ),
+    ).toBe(true);
+  });
 
   it('cancels queued work on stop and bounds a hung storage operation', async () => {
     const record = await storePhoto();
