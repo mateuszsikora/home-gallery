@@ -20,8 +20,8 @@ describe('migrations', () => {
   });
 
   it('applies every migration on a fresh database', () => {
-    expect(migrate(database)).toEqual([1, 2, 3, 4, 5]);
-    expect(LATEST_SCHEMA_VERSION).toBe(5);
+    expect(migrate(database)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(LATEST_SCHEMA_VERSION).toBe(6);
   });
 
   it('is repeatable', () => {
@@ -34,7 +34,7 @@ describe('migrations', () => {
       .prepare('SELECT version FROM schema_migrations ORDER BY version')
       .all() as { version: number }[];
 
-    expect(rows.map((row) => row.version)).toEqual([1, 2, 3, 4, 5]);
+    expect(rows.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6]);
   });
 
   it('seeds deterministic default gallery settings', () => {
@@ -68,6 +68,22 @@ describe('migrations', () => {
     expect(createSettingsRepository(database).read()).toEqual({
       ...DEFAULT_GALLERY_SETTINGS,
       slideDurationMs: 12_000,
+    });
+  });
+
+  it('keeps contributor names hidden on a gallery installed before the setting existed', () => {
+    migrate(database);
+    createSettingsRepository(database).update({ slideDurationMs: 12_000 });
+    database.exec(`
+      ALTER TABLE gallery_settings DROP COLUMN show_author;
+      DELETE FROM schema_migrations WHERE version = 6;
+    `);
+
+    expect(migrate(database)).toEqual([6]);
+    expect(createSettingsRepository(database).read()).toEqual({
+      ...DEFAULT_GALLERY_SETTINGS,
+      slideDurationMs: 12_000,
+      showAuthor: false,
     });
   });
 

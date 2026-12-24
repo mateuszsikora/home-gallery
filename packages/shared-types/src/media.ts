@@ -38,7 +38,7 @@ export type UploadSource = z.infer<typeof uploadSourceSchema>;
 
 const filenameSchema = z.string().trim().min(1).max(255);
 const sourceIdentifierSchema = z.string().trim().min(1).max(128);
-const authorNameSchema = z.string().trim().min(1).max(256);
+export const authorNameSchema = z.string().trim().min(1).max(256);
 const imageDimensionSchema = z.int().positive().max(100_000);
 
 /** Metadata submitted alongside the multipart image body. */

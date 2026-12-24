@@ -183,7 +183,7 @@ An unknown or malformed media identifier is reported as `not_found`.
 
 ### Playlist and content
 
-`GET /api/playlist` exposes only enabled media. It omits contributor and internal storage metadata:
+`GET /api/playlist` exposes only enabled media. It omits internal storage metadata, and it omits contributor metadata unless `settings.showAuthor` is on:
 
 ```json
 {
@@ -200,12 +200,13 @@ An unknown or malformed media identifier is reported as `not_found`.
     "slideDurationMs": 8000,
     "fadeDurationMs": 1000,
     "playbackMode": "sequential",
-    "imageFit": "blur"
+    "imageFit": "blur",
+    "showAuthor": false
   }
 }
 ```
 
-Items are listed in playlist order. `settings.playbackMode` tells the client whether to play them in that order or to shuffle them, so the response itself stays deterministic. `width` and `height` describe the stored image after its EXIF orientation has been applied, which is what lets the client resolve `settings.imageFit` per photo.
+While `settings.showAuthor` is `true`, an item whose media record has an `authorName` carries it as `authorName`, and the gallery shows it over the photo. Items are listed in playlist order. `settings.playbackMode` tells the client whether to play them in that order or to shuffle them, so the response itself stays deterministic. `width` and `height` describe the stored image after its EXIF orientation has been applied, which is what lets the client resolve `settings.imageFit` per photo.
 
 `GET /media/{id}` returns the normalized image bytes for an enabled item. Missing, disabled, or unavailable content uses the structured error response, and all three cases answer identically so an unauthenticated caller cannot tell them apart. Successful responses are immutable and carry an ETag, because stored bytes never change.
 
@@ -281,11 +282,12 @@ Only `telegramUserId` is required, and the caller cannot propose a status. The r
   "slideDurationMs": 10000,
   "fadeDurationMs": 1500,
   "playbackMode": "shuffle",
-  "imageFit": "blur"
+  "imageFit": "blur",
+  "showAuthor": true
 }
 ```
 
-Slide duration must be between 1,000 and 3,600,000 milliseconds. Fade duration must be between 0 and 10,000 milliseconds. Playback mode is `sequential` or `shuffle`.
+Slide duration must be between 1,000 and 3,600,000 milliseconds. Fade duration must be between 0 and 10,000 milliseconds. Playback mode is `sequential` or `shuffle`. `showAuthor` is a boolean that defaults to `false`, so contributor names stay out of the public playlist until an administrator turns it on.
 
 Image fit decides what the gallery does when a photo does not match the shape of the display, which is what a portrait photo on a landscape wall tablet always does:
 

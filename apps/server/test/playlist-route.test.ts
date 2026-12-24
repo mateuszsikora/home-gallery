@@ -92,6 +92,21 @@ describe('GET /api/playlist', () => {
     });
   });
 
+  it('names the contributor only while showAuthor is on', async () => {
+    const named = await storeTestMedia(app, { authorName: 'Ada Lovelace' });
+    const anonymous = await storeTestMedia(app);
+    app.settingsRepository.update({ showAuthor: true });
+
+    const { playlist } = await readPlaylist();
+
+    expect(playlist.settings.showAuthor).toBe(true);
+    expect(playlist.items.map((item) => [item.id, item.authorName])).toEqual([
+      [named.record.id, 'Ada Lovelace'],
+      [anonymous.record.id, undefined],
+    ]);
+    expect(playlist.items[1]).not.toHaveProperty('authorName');
+  });
+
   it('reports the updated settings and is never cached', async () => {
     app.settingsRepository.update({ playbackMode: 'shuffle' });
 

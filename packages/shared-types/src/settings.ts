@@ -33,6 +33,8 @@ export const gallerySettingsSchema = z
     fadeDurationMs: z.int().min(MIN_FADE_DURATION_MS).max(MAX_FADE_DURATION_MS),
     playbackMode: playbackModeSchema,
     imageFit: imageFitSchema,
+    /** Whether the gallery names the contributor of each photo. */
+    showAuthor: z.boolean(),
   })
   .strict();
 
@@ -43,6 +45,7 @@ export const DEFAULT_GALLERY_SETTINGS: GallerySettings = {
   fadeDurationMs: 1_000,
   playbackMode: 'sequential',
   imageFit: 'blur',
+  showAuthor: false,
 };
 
 /** `PATCH /api/settings` accepts any non-empty subset of the settings. */

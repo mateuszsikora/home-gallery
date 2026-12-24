@@ -138,6 +138,24 @@ body {
   backdrop-filter: blur(12px);
 }
 
+.gallery__author {
+  position: absolute;
+  left: max(1rem, env(safe-area-inset-left));
+  bottom: max(1rem, env(safe-area-inset-bottom));
+  z-index: 2;
+  max-width: min(28rem, calc(100vw - 2rem));
+  margin: 0;
+  padding: 0.45rem 0.8rem;
+  overflow: hidden;
+  border-radius: 999px;
+  color: #f4f1eb;
+  background: rgb(15 15 15 / 60%);
+  font-size: clamp(0.85rem, 1.4vw, 1.1rem);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  backdrop-filter: blur(12px);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .gallery__slide {
     transition-duration: 0ms;

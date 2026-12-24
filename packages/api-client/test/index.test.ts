@@ -74,6 +74,7 @@ describe('createHomeGalleryClient', () => {
           fadeDurationMs: 1_000,
           playbackMode: 'sequential',
           imageFit: 'blur',
+          showAuthor: false,
         },
       });
     };
@@ -200,6 +201,7 @@ describe('createHomeGalleryClient', () => {
       fadeDurationMs: 1_000,
       playbackMode: 'sequential',
       imageFit: 'blur',
+      showAuthor: false,
     } as const;
     const client = createHomeGalleryClient({
       baseUrl: 'https://gallery.example.test',
@@ -514,6 +516,7 @@ describe('playlist display variants compatibility', () => {
               fadeDurationMs: 1000,
               playbackMode: 'sequential',
               imageFit: 'contain',
+              showAuthor: false,
             },
           }),
       });
