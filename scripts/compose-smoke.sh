@@ -14,6 +14,8 @@ export HOME_GALLERY_GALLERY_PORT=${HOME_GALLERY_SMOKE_GALLERY_PORT:-33110}
 export HOME_GALLERY_ADMIN_PORT=${HOME_GALLERY_SMOKE_ADMIN_PORT:-33111}
 export HOME_GALLERY_API_PORT=${HOME_GALLERY_SMOKE_API_PORT:-33112}
 export HOME_GALLERY_BACKUP_DIR=$TEMP_DIR/backups
+# .env.example allows 25 MiB, which the large video below exceeds.
+export HOME_GALLERY_MAX_UPLOAD_BYTES=134217728
 export HOME_GALLERY_COMPOSE_PROJECT=$PROJECT_NAME
 export HOME_GALLERY_ENV_FILE=$REPOSITORY_ROOT/.env.example
 
@@ -362,6 +364,125 @@ ANONYMOUS_THUMBNAIL_STATUS=$(curl --silent --output /dev/null --write-out '%{htt
   "http://127.0.0.1:$HOME_GALLERY_ADMIN_PORT/api/media/$MEDIA_ID/thumbnail")
 if [[ "$ANONYMOUS_THUMBNAIL_STATUS" != "404" ]]; then
   echo "ERROR: Administration preview answered $ANONYMOUS_THUMBNAIL_STATUS without a session." >&2
+  exit 1
+fi
+
+# Videos. The server image brings ffmpeg, so it also generates the clips. They go
+# through the data volume, because /tmp in the container is too small for them.
+create_clip() {
+  # Usage: create_clip <file> <ffmpeg argument>...
+  local target=$1
+  shift
+
+  dc exec -T server ffmpeg -v error -nostdin -y -f lavfi "$@" \
+    -c:v libx264 -preset ultrafast -pix_fmt yuv420p \
+    /var/lib/home-gallery/smoke-clip.mp4
+  dc exec -T server cat /var/lib/home-gallery/smoke-clip.mp4 >"$target"
+  dc exec -T server rm /var/lib/home-gallery/smoke-clip.mp4
+}
+
+upload_clip() {
+  # Usage: upload_clip <file>; prints the media ID
+  local status id
+
+  status=$(curl --silent --show-error --output "$TEMP_DIR/video-body.json" \
+    --write-out '%{http_code}' \
+    --header "Authorization: Bearer $INGESTION_TOKEN" \
+    --form "file=@$1;type=video/mp4" \
+    --form 'originalFilename=smoke.mp4' \
+    --form 'source=api' \
+    "http://127.0.0.1:$HOME_GALLERY_ADMIN_PORT/api/media")
+  id=$(sed -n 's/.*"id":"\([^"]*\)".*/\1/p' "$TEMP_DIR/video-body.json")
+  if [[ "$status" != "202" || -z "$id" ]]; then
+    echo "ERROR: Video upload received $status: $(cat "$TEMP_DIR/video-body.json")" >&2
+    return 1
+  fi
+  printf '%s' "$id"
+}
+
+wait_for_video() {
+  # Usage: wait_for_video <media-id>
+  local deadline=$((SECONDS + 600)) response
+
+  while ((SECONDS < deadline)); do
+    response=$(curl --fail --silent --show-error \
+      --header "Authorization: Bearer $INGESTION_TOKEN" \
+      "http://127.0.0.1:$HOME_GALLERY_API_PORT/api/media/$1/status")
+    case $response in
+      *'"status":"ready"'*) return 0 ;;
+      *'"status":"processing"'*) sleep 1 ;;
+      *) break ;;
+    esac
+  done
+
+  echo "ERROR: The video was not converted: $response" >&2
+  return 1
+}
+
+create_clip "$TEMP_DIR/clip.mp4" -i 'testsrc2=s=320x180:r=10:d=2'
+VIDEO_ID=$(upload_clip "$TEMP_DIR/clip.mp4")
+wait_for_video "$VIDEO_ID"
+
+RANGE_HEADERS=$(curl --fail --silent --show-error \
+  --dump-header - --output "$TEMP_DIR/range.bin" \
+  --header 'Range: bytes=0-99' \
+  "http://127.0.0.1:$HOME_GALLERY_GALLERY_PORT/media/$VIDEO_ID")
+if ! grep -q '^HTTP/1.1 206' <<<"$RANGE_HEADERS" ||
+  ! grep -qi '^content-range: bytes 0-99/' <<<"$RANGE_HEADERS" ||
+  [[ "$(wc -c <"$TEMP_DIR/range.bin" | tr -d ' ')" != "100" ]]; then
+  echo "ERROR: The gallery proxy did not pass a byte range: $RANGE_HEADERS" >&2
+  exit 1
+fi
+curl --fail --silent --show-error --output /dev/null \
+  "http://127.0.0.1:$HOME_GALLERY_GALLERY_PORT/media/$VIDEO_ID/poster"
+PLAYLIST_WITHOUT_VIDEO=$(curl --fail --silent --show-error \
+  "http://127.0.0.1:$HOME_GALLERY_GALLERY_PORT/api/playlist")
+if grep -q "$VIDEO_ID" <<<"$PLAYLIST_WITHOUT_VIDEO"; then
+  echo "ERROR: The playlist offered a video to a gallery that did not ask." >&2
+  exit 1
+fi
+curl --fail --silent --show-error \
+  "http://127.0.0.1:$HOME_GALLERY_GALLERY_PORT/api/playlist?include=video" |
+  grep -q "$VIDEO_ID"
+
+# A player that pauses must still receive the whole file. With buffering on,
+# nginx reads ahead into its 16 MB /tmp and drops the connection when that is
+# full. Network buffers hold several megabytes on top, so only a much larger
+# file shows it, and only noise stays large when converted.
+MINIMUM_LARGE_VIDEO_BYTES=$((40 * 1024 * 1024))
+create_clip "$TEMP_DIR/noise.mp4" \
+  -i 'color=gray:s=640x360:r=30:d=70,noise=alls=100:allf=t+u' -b:v 8M
+LARGE_VIDEO_ID=$(upload_clip "$TEMP_DIR/noise.mp4")
+wait_for_video "$LARGE_VIDEO_ID"
+LARGE_VIDEO_BYTES=$(dc exec -T server \
+  stat -c %s "/var/lib/home-gallery/media/$LARGE_VIDEO_ID.mp4" | tr -d '\r')
+if ((LARGE_VIDEO_BYTES < MINIMUM_LARGE_VIDEO_BYTES)); then
+  echo "ERROR: Test precondition failed: the large video has only $LARGE_VIDEO_BYTES bytes." >&2
+  exit 1
+fi
+
+open_admin_session "$SESSION_COOKIE_JAR" "$ADMIN_PASSWORD" >/dev/null
+for url in \
+  "http://127.0.0.1:$HOME_GALLERY_GALLERY_PORT/media/$LARGE_VIDEO_ID" \
+  "http://127.0.0.1:$HOME_GALLERY_ADMIN_PORT/api/media/$LARGE_VIDEO_ID/content"; do
+  # Nothing reads the pipe while `sleep` runs, so curl stops reading as well.
+  RECEIVED_BYTES=$( (curl --silent --no-buffer --cookie "$SESSION_COOKIE_JAR" "$url" || true) |
+    (sleep 8 && wc -c) | tr -d ' ')
+  if [[ "$RECEIVED_BYTES" != "$LARGE_VIDEO_BYTES" ]]; then
+    echo "ERROR: A paused client received $RECEIVED_BYTES of $LARGE_VIDEO_BYTES bytes from $url." >&2
+    exit 1
+  fi
+done
+
+# Keeps the backup below small.
+curl --fail --silent --show-error \
+  --cookie "$SESSION_COOKIE_JAR" \
+  --request DELETE \
+  --header 'X-Home-Gallery-CSRF: 1' \
+  "http://127.0.0.1:$HOME_GALLERY_ADMIN_PORT/api/media/$LARGE_VIDEO_ID"
+STORED_FILES=$(dc exec -T server ls /var/lib/home-gallery/media)
+if grep -q "$LARGE_VIDEO_ID" <<<"$STORED_FILES"; then
+  echo "ERROR: Deleting a video left files behind." >&2
   exit 1
 fi
 

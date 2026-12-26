@@ -1,7 +1,9 @@
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 
 import type { ServerConfig } from '@home-gallery/config';
 import {
@@ -10,7 +12,7 @@ import {
   API_ROUTES,
 } from '@home-gallery/shared-types';
 import type { MediaRecord } from '@home-gallery/shared-types';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import sharp from 'sharp';
 
 import {
@@ -136,6 +138,7 @@ export const storeTestMedia = async (
 /** Adds a converted video. Its bytes are as unreadable to Sharp as real ones. */
 export const storeTestVideo = (
   app: FastifyInstance,
+  overrides: Partial<CreateMediaInput> = {},
 ): Promise<StoredTestMedia> => {
   const id = randomUUID();
 
@@ -145,6 +148,62 @@ export const storeTestVideo = (
     mediaType: 'video',
     mimeType: 'video/mp4',
     durationMs: 2_000,
+    ...overrides,
+  });
+};
+
+/** Generates a clip with ffmpeg and returns its bytes. */
+export const createTestClip = async (
+  args: readonly string[],
+  extension = 'mp4',
+): Promise<Buffer> => {
+  const directory = await createTemporaryDataDirectory();
+  const path = join(directory, `clip.${extension}`);
+
+  try {
+    await promisify(execFile)('ffmpeg', [
+      ...['-v', 'error', '-nostdin', '-f', 'lavfi', ...args, path],
+    ]);
+    return await readFile(path);
+  } finally {
+    await removeTemporaryDataDirectory(directory);
+  }
+};
+
+/** A second of H.264, which is all most tests need of a video. */
+export const createShortTestClip = (): Promise<Buffer> =>
+  createTestClip([
+    ...['-i', 'testsrc2=s=320x180:r=10:d=1', '-c:v', 'libx264'],
+    ...['-preset', 'ultrafast', '-pix_fmt', 'yuv420p'],
+  ]);
+
+/** Uploads a file the way an ingestion client does. */
+export const uploadTestFile = async (
+  app: FastifyInstance,
+  bytes: Uint8Array,
+  fields: Record<string, string> = {},
+): Promise<LightMyRequestResponse> => {
+  const form = new FormData();
+  form.append('file', new Blob([Uint8Array.from(bytes)]), 'upload.bin');
+
+  for (const [name, value] of Object.entries({
+    originalFilename: 'upload.bin',
+    source: 'api',
+    ...fields,
+  })) {
+    form.append(name, value);
+  }
+
+  const request = new Response(form);
+
+  return app.inject({
+    method: 'POST',
+    url: API_ROUTES.media,
+    headers: {
+      authorization: `Bearer ${TEST_INGESTION_TOKEN}`,
+      'content-type': request.headers.get('content-type') ?? '',
+    },
+    payload: Buffer.from(await request.arrayBuffer()),
   });
 };
 

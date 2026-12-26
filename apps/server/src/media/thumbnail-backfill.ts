@@ -1,18 +1,23 @@
-import type { MediaId } from '@home-gallery/shared-types';
+import type { MediaId, MediaType } from '@home-gallery/shared-types';
 import type { FastifyBaseLogger } from 'fastify';
 
 import type { MediaRepository } from '../database/media-repository.js';
 import type { MediaStorage } from '../storage/media-storage.js';
-import { createThumbnail, thumbnailFilename } from './thumbnails.js';
+import {
+  createThumbnail,
+  createVideoThumbnail,
+  thumbnailFilename,
+} from './thumbnails.js';
 
 /** Matches the list route's maximum, so the snapshot takes the fewest reads. */
 const BACKFILL_PAGE_SIZE = 100;
 
 /**
- * How long `stop` waits for the record in flight to wind down. A downscale
- * cannot be cancelled, and the whole shutdown budget is ten seconds, so the pass
- * is abandoned rather than allowed to spend it. Its temporary file is then left
- * for the startup cleanup that already removes interrupted uploads.
+ * How long `stop` waits for the record in flight to wind down. ffmpeg is killed,
+ * but a downscale cannot be cancelled, and the whole shutdown budget is ten
+ * seconds, so the pass is abandoned rather than allowed to spend it. Its
+ * temporary file is then left for the startup cleanup that already removes
+ * interrupted uploads.
  */
 const STOP_GRACE_PERIOD_MS = 2_000;
 
@@ -57,24 +62,28 @@ type RecordOutcome = 'created' | 'skipped' | 'failed';
 /** Everything the pass needs about a record, held while it works through one. */
 interface BackfillTarget {
   id: MediaId;
+  mediaType: MediaType;
   storedFilename: string;
 }
 
 /**
- * Generates the administration thumbnails an older installation never wrote.
+ * Generates the previews an older installation never wrote, and those an operator
+ * deleted to have them made again.
  *
  * This runs in the background rather than inside startup: a library at the
  * default file limit would otherwise keep the health endpoint unanswered for
  * minutes. Records are visited one at a time so the pass does not crowd request
  * handling out of the image encoder, and a record whose thumbnail cannot be
  * written is only logged — the administration route falls back to the full
- * image, which is what it served before thumbnails existed. Failure after
- * failure means the storage rather than the files, so the pass gives up.
+ * image, which is what it served before thumbnails existed, and a gallery plays a
+ * video without its still. Failure after failure means the storage rather than
+ * the files, so the pass gives up.
  */
 export const startThumbnailBackfill = (
   options: ThumbnailBackfillOptions,
 ): ThumbnailBackfill => {
   const { log, mediaRepository, mediaStorage } = options;
+  const abort = new AbortController();
   let stopRequested = false;
   let created = 0;
   let failed = 0;
@@ -97,12 +106,25 @@ export const startThumbnailBackfill = (
     const temporary = await mediaStorage.createTemporaryFile();
 
     try {
-      await createThumbnail(
-        mediaStorage.resolveMediaPath(target.storedFilename),
-        temporary.path,
-      );
+      const source = mediaStorage.resolveMediaPath(target.storedFilename);
+
+      if (target.mediaType === 'video') {
+        await createVideoThumbnail(
+          mediaStorage,
+          source,
+          temporary.path,
+          abort.signal,
+        );
+      } else {
+        await createThumbnail(source, temporary.path);
+      }
+
       await temporary.commit(filename);
     } catch (error) {
+      if (abort.signal.aborted && error === abort.signal.reason) {
+        return 'skipped';
+      }
+
       log.warn(
         { err: error, mediaId: target.id },
         'Could not generate an administration thumbnail',
@@ -147,11 +169,12 @@ export const startThumbnailBackfill = (
       });
 
       for (const record of page.items) {
-        // Sharp cannot read a video, and enough of them in a row would end the
-        // pass for the photographs behind them.
-        if (record.mediaType === 'image') {
+        // A video that is not converted has no file to take a frame from, and
+        // enough of them in a row would end the pass for everything behind them.
+        if (record.status === 'ready') {
           targets.push({
             id: record.id,
+            mediaType: record.mediaType,
             storedFilename: record.storedFilename,
           });
         }
@@ -178,6 +201,11 @@ export const startThumbnailBackfill = (
       // creations would turn the threshold into "ten bad files in the whole
       // library, however far apart" and abandon it at the same point forever.
       if (outcome !== 'failed') {
+        // Skipped because of the stop, so the pass did not reach the end.
+        if (outcome === 'skipped' && stopRequested) {
+          return true;
+        }
+
         if (outcome === 'created') {
           created += 1;
         }
@@ -215,6 +243,7 @@ export const startThumbnailBackfill = (
 
     stop: async () => {
       stopRequested = true;
+      abort.abort();
 
       await new Promise<void>((resolve) => {
         const grace = setTimeout(() => {

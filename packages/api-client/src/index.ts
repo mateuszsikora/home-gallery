@@ -2,6 +2,7 @@ import {
   ADMIN_SESSION_CSRF_HEADER,
   ADMIN_SESSION_CSRF_VALUE,
   API_ROUTES,
+  PLAYLIST_VIDEO_QUERY,
   adminAuthStatusSchema,
   adminPasswordRemovalInputSchema,
   adminPasswordUpdateInputSchema,
@@ -15,6 +16,7 @@ import {
   mediaListQuerySchema,
   mediaListResponseSchema,
   mediaRecordSchema,
+  mediaStatusResponseSchema,
   mediaUpdateInputSchema,
   mediaUploadMetadataSchema,
   playlistResponseSchema,
@@ -35,6 +37,7 @@ import {
   type MediaListQuery,
   type MediaListResponse,
   type MediaRecord,
+  type MediaStatusResponse,
   type MediaUpdateInput,
   type MediaUploadMetadata,
   type PlaylistResponse,
@@ -60,6 +63,11 @@ export interface HomeGalleryClientOptions {
 
 export interface UploadMediaInput extends MediaUploadMetadata {
   file: Blob;
+}
+
+export interface GetPlaylistOptions {
+  /** Only a gallery that can play videos should ask for them. */
+  includeVideo?: boolean;
 }
 
 export class HomeGalleryApiError extends Error {
@@ -101,12 +109,14 @@ export interface HomeGalleryClient {
   setAdminPassword(input: AdminPasswordUpdateInput): Promise<void>;
   removeAdminPassword(input: AdminPasswordRemovalInput): Promise<void>;
   getHealth(): Promise<HealthResponse>;
+  /** A video comes back as `processing`; `getMediaStatus` tells how it went. */
   uploadMedia(input: UploadMediaInput): Promise<MediaRecord>;
+  getMediaStatus(id: MediaId): Promise<MediaStatusResponse>;
   listMedia(query?: MediaListQuery): Promise<MediaListResponse>;
   getMedia(id: MediaId): Promise<MediaRecord>;
   updateMedia(id: MediaId, input: MediaUpdateInput): Promise<MediaRecord>;
   deleteMedia(id: MediaId): Promise<void>;
-  getPlaylist(): Promise<PlaylistResponse>;
+  getPlaylist(options?: GetPlaylistOptions): Promise<PlaylistResponse>;
   getMediaContent(id: MediaId): Promise<Blob>;
   getMediaContentUrl(id: MediaId): string;
   getAdminMediaContentUrl(id: MediaId): string;
@@ -379,6 +389,16 @@ export const createHomeGalleryClient = (
       );
     },
 
+    getMediaStatus: (id) => {
+      const parsedId = mediaIdSchema.parse(id);
+      return requestJson(
+        API_ROUTES.mediaStatusById(parsedId),
+        mediaStatusResponseSchema,
+        jsonInit('GET'),
+        { authenticated: true },
+      );
+    },
+
     listMedia: (query = {}) => {
       const parsed = mediaListQuerySchema.parse(query);
       return requestJson(
@@ -418,12 +438,13 @@ export const createHomeGalleryClient = (
       });
     },
 
-    getPlaylist: () =>
+    getPlaylist: ({ includeVideo = false } = {}) =>
       requestJson(
         API_ROUTES.playlist,
         playlistResponseSchema,
         jsonInit('GET'),
         {},
+        includeVideo ? PLAYLIST_VIDEO_QUERY : undefined,
       ),
 
     getMediaContent: async (id) => {

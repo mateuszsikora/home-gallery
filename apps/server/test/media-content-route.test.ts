@@ -15,6 +15,7 @@ import {
   removeTemporaryDataDirectory,
   storeTestImage,
   storeTestMedia,
+  storeTestVideo,
 } from './helpers.js';
 
 const UNKNOWN_ID = '3f0f2c6c-2b1a-4a4f-9f2c-8f5a1d1c0f9b';
@@ -415,6 +416,31 @@ describe('GET /api/media/{id}/thumbnail', () => {
     expectUnavailable(unknown.statusCode, unknown.json());
   });
 
+  it('serves the still of a video as an image, and never the video', async () => {
+    const { record } = await storeTestVideo(app);
+    const read = async () =>
+      app.inject({
+        method: 'GET',
+        url: API_ROUTES.adminMediaThumbnailById(record.id),
+        headers: { cookie: await createTestAdminSession(app) },
+      });
+
+    const missing = await read();
+    expectUnavailable(missing.statusCode, missing.json());
+
+    await writeFile(
+      app.mediaStorage.resolveMediaPath(
+        thumbnailFilename(record.storedFilename),
+      ),
+      'thumbnail bytes',
+    );
+
+    const response = await read();
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['content-type']).toBe('image/webp');
+    expect(response.body).toBe('thumbnail bytes');
+  });
+
   it('rejects an invalid session cookie', async () => {
     const { record } = await storeWithThumbnail();
 
@@ -438,5 +464,241 @@ describe('GET /api/media/{id}/thumbnail', () => {
     });
 
     expectUnavailable(response.statusCode, response.json());
+  });
+});
+
+describe('ranges and videos', () => {
+  let dataDirectory: string;
+  let app: FastifyInstance;
+
+  beforeEach(async () => {
+    dataDirectory = await createTemporaryDataDirectory();
+    app = await createApp(createTestConfig(dataDirectory));
+  });
+
+  afterEach(async () => {
+    await app.close();
+    await removeTemporaryDataDirectory(dataDirectory);
+  });
+
+  const bytes = Buffer.from(
+    Array.from({ length: 1_000 }, (_value, index) => index % 251),
+  );
+
+  const storeVideo = async (overrides: Partial<CreateMediaInput> = {}) => {
+    const { record } = await storeTestVideo(app, overrides);
+    await writeFile(
+      app.mediaStorage.resolveMediaPath(record.storedFilename),
+      bytes,
+    );
+    return record;
+  };
+
+  const storePoster = (storedFilename: string) =>
+    writeFile(
+      app.mediaStorage.resolveMediaPath(thumbnailFilename(storedFilename)),
+      'poster bytes',
+    );
+
+  const get = async (url: string, headers: Record<string, string> = {}) =>
+    app.inject({
+      method: 'GET',
+      url,
+      headers: { cookie: await createTestAdminSession(app), ...headers },
+    });
+
+  const ROUTES = [
+    ['public', API_ROUTES.mediaContentById],
+    ['administration', API_ROUTES.adminMediaContentById],
+  ] as const;
+
+  describe.each(ROUTES)('on the %s content route', (_name, toUrl) => {
+    it.each([
+      ['bytes=0-99', 0, 99],
+      ['bytes=100-', 100, 999],
+      ['bytes=-100', 900, 999],
+      ['bytes=990-5000', 990, 999],
+      ['bytes=-5000', 0, 999],
+      ['bytes=999-999', 999, 999],
+    ])('answers %s with that part', async (range, start, end) => {
+      const { id } = await storeVideo();
+
+      const response = await get(toUrl(id), { range });
+
+      expect(response.statusCode).toBe(206);
+      expect(response.headers).toMatchObject({
+        'accept-ranges': 'bytes',
+        'content-length': String(end - start + 1),
+        'content-range': `bytes ${start}-${end}/1000`,
+        'content-type': 'video/mp4',
+      });
+      expect(response.rawPayload.equals(bytes.subarray(start, end + 1))).toBe(
+        true,
+      );
+    });
+
+    it.each(['bytes=1000-', 'bytes=5000-6000', 'bytes=-0'])(
+      'refuses %s, which is outside the file',
+      async (range) => {
+        const { id } = await storeVideo();
+
+        const response = await get(toUrl(id), { range });
+
+        expect(response.statusCode).toBe(416);
+        expect(response.headers['content-range']).toBe('bytes */1000');
+        expect(response.headers['cache-control']).toBe('no-store');
+        expect(apiErrorBodySchema.parse(response.json()).error.code).toBe(
+          'range_not_satisfiable',
+        );
+      },
+    );
+
+    it.each(['bytes=0-1,5-9', 'bytes=9-5', 'bytes=-', 'items=0-5', 'bytes'])(
+      'answers %s with the whole file',
+      async (range) => {
+        const { id } = await storeVideo();
+
+        const response = await get(toUrl(id), { range });
+
+        expect(response.statusCode).toBe(200);
+        expect(response.headers['accept-ranges']).toBe('bytes');
+        expect(response.headers['content-range']).toBeUndefined();
+        expect(response.rawPayload.equals(bytes)).toBe(true);
+      },
+    );
+
+    it('honors If-Range only for the same file', async () => {
+      const { id } = await storeVideo();
+      const read = async (validator: string) =>
+        (await get(toUrl(id), { range: 'bytes=0-9', 'if-range': validator }))
+          .statusCode;
+
+      expect(await read(`"${id}"`)).toBe(206);
+      expect(await read(`"${UNKNOWN_ID}"`)).toBe(200);
+      expect(await read(`W/"${id}"`)).toBe(200);
+      expect(await read('Wed, 21 Oct 2026 07:28:00 GMT')).toBe(200);
+    });
+
+    it('describes the whole file to a HEAD request', async () => {
+      const { id } = await storeVideo();
+
+      const response = await app.inject({
+        method: 'HEAD',
+        url: toUrl(id),
+        headers: {
+          cookie: await createTestAdminSession(app),
+          range: 'bytes=0-9',
+        },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['content-length']).toBe('1000');
+      expect(response.rawPayload).toHaveLength(0);
+    });
+  });
+
+  it('keeps a part cacheable and revalidates before looking at the range', async () => {
+    const { id } = await storeVideo();
+    const url = API_ROUTES.mediaContentById(id);
+
+    const part = await get(url, { range: 'bytes=0-9' });
+    expect(part.headers.etag).toBe(`"${id}"`);
+    expect(part.headers['cache-control']).toBe(
+      'public, max-age=31536000, immutable',
+    );
+
+    const revalidated = await get(url, {
+      range: 'bytes=0-9',
+      'if-none-match': `"${id}"`,
+    });
+    expect(revalidated.statusCode).toBe(304);
+  });
+
+  it('serves a photo in parts as well', async () => {
+    const { record, bytes: photo } = await storeTestMedia(app);
+
+    const response = await get(API_ROUTES.mediaContentById(record.id), {
+      range: 'bytes=0-4',
+    });
+
+    expect(response.statusCode).toBe(206);
+    expect(response.headers['content-type']).toBe('image/webp');
+    expect(response.rawPayload.equals(photo.subarray(0, 5))).toBe(true);
+  });
+
+  it('answers for a hidden or unfinished video as for an unknown one', async () => {
+    const hidden = await storeVideo({ enabled: false });
+    const processing = await storeVideo({ status: 'processing' });
+    const failed = await storeVideo({ status: 'processing' });
+    app.mediaRepository.markFailed(failed.id, 'internal');
+    for (const { storedFilename } of [hidden, processing, failed]) {
+      await storePoster(storedFilename);
+    }
+
+    const publicUrls = (id: string) => [
+      API_ROUTES.mediaContentById(id),
+      API_ROUTES.mediaPosterById(id),
+      API_ROUTES.mediaDisplayVariantById(id, 1280),
+    ];
+    const adminUrls = (id: string) => [
+      API_ROUTES.adminMediaContentById(id),
+      API_ROUTES.adminMediaThumbnailById(id),
+    ];
+    const unknown = await get(API_ROUTES.mediaContentById(UNKNOWN_ID));
+    expect(unknown.statusCode).toBe(404);
+
+    for (const url of [
+      ...publicUrls(hidden.id),
+      ...publicUrls(processing.id),
+      ...adminUrls(processing.id),
+      ...publicUrls(failed.id),
+      ...adminUrls(failed.id),
+    ]) {
+      for (const headers of [{}, { range: 'bytes=0-9' }]) {
+        const response = await get(url, headers);
+        expect(response.statusCode, url).toBe(404);
+        expect(response.json()).toEqual(unknown.json());
+        expect(response.headers['accept-ranges']).toBeUndefined();
+      }
+    }
+
+    // An administrator can still watch a video that is only hidden.
+    expect(
+      (await get(API_ROUTES.adminMediaContentById(hidden.id))).statusCode,
+    ).toBe(200);
+  });
+
+  it('serves the poster of a video and revalidates it', async () => {
+    const { id, storedFilename } = await storeVideo();
+    const url = API_ROUTES.mediaPosterById(id);
+
+    expect((await app.inject(url)).statusCode).toBe(404);
+
+    await storePoster(storedFilename);
+
+    const response = await app.inject(url);
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['content-type']).toBe('image/webp');
+    expect(response.headers['cache-control']).toBe('public, no-cache');
+    expect(response.body).toBe('poster bytes');
+
+    const revalidated = await app.inject({
+      url,
+      headers: { 'if-none-match': String(response.headers.etag) },
+    });
+    expect(revalidated.statusCode).toBe(304);
+  });
+
+  it('has no poster or display variant of the wrong kind', async () => {
+    const photo = (await storeTestMedia(app)).record;
+    await storePoster(photo.storedFilename);
+    const video = await storeVideo();
+
+    for (const url of [
+      API_ROUTES.mediaPosterById(photo.id),
+      API_ROUTES.mediaDisplayVariantById(video.id, 1280),
+    ]) {
+      expect((await app.inject(url)).statusCode).toBe(404);
+    }
   });
 });

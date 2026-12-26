@@ -1,6 +1,8 @@
 import sharp from 'sharp';
 
+import type { MediaStorage } from '../storage/media-storage.js';
 import { MAX_INPUT_PIXELS } from './image-normalizer.js';
+import { extractVideoFrame } from './video-converter.js';
 
 /**
  * Longest edge of an administration thumbnail. The administration card shows it
@@ -11,6 +13,9 @@ export const THUMBNAIL_MAX_EDGE = 480;
 
 /** Distinguishes a derivative from the normalized image it was made from. */
 export const THUMBNAIL_FILENAME_SUFFIX = '.thumb.webp';
+
+/** The type of every derivative, whatever it was made from. */
+export const THUMBNAIL_MIME_TYPE = 'image/webp';
 
 /**
  * Derives the thumbnail name from a stored file name. Stored names are server
@@ -40,4 +45,21 @@ export const createThumbnail = async (
     })
     .webp({ effort: 4, quality: 80 })
     .toFile(outputPath);
+};
+
+/** Writes the same kind of preview from a frame of a converted video. */
+export const createVideoThumbnail = async (
+  mediaStorage: MediaStorage,
+  videoPath: string,
+  outputPath: string,
+  signal: AbortSignal,
+): Promise<void> => {
+  const frame = await mediaStorage.createTemporaryFile();
+
+  try {
+    await extractVideoFrame(videoPath, frame.path, { signal });
+    await createThumbnail(frame.path, outputPath);
+  } finally {
+    await frame.discard();
+  }
 };

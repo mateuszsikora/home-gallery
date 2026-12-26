@@ -11,9 +11,13 @@ export const API_ROUTES = {
   settings: '/api/settings',
   telegramContributors: '/api/telegram/contributors',
   mediaById: (id: string): string => `/api/media/${encodeURIComponent(id)}`,
+  mediaStatusById: (id: string): string =>
+    `/api/media/${encodeURIComponent(id)}/status`,
   mediaContentById: (id: string): string => `/media/${encodeURIComponent(id)}`,
   mediaDisplayVariantById: (id: string, edge: number): string =>
     `/media/${encodeURIComponent(id)}/display/v1/${edge}`,
+  mediaPosterById: (id: string): string =>
+    `/media/${encodeURIComponent(id)}/poster`,
   adminMediaContentById: (id: string): string =>
     `/api/media/${encodeURIComponent(id)}/content`,
   adminMediaThumbnailById: (id: string): string =>

@@ -9,9 +9,9 @@ The shared runtime schemas and TypeScript types live in `@home-gallery/shared-ty
 - JSON requests use `Content-Type: application/json` and JSON responses use `Content-Type: application/json`.
 - Timestamps are ISO 8601 UTC strings.
 - Media IDs are UUIDs. Pagination cursors are opaque and clients must return them unchanged.
-- Normalized MVP media is served as `image/webp`.
+- Normalized photos are served as `image/webp` and videos as `video/mp4`.
 - A successful deletion returns `204 No Content`.
-- JSON responses are sent with `Cache-Control: no-store`; normalized image bytes are immutable and are sent with a long-lived `Cache-Control` and an `ETag`.
+- JSON responses are sent with `Cache-Control: no-store`; normalized media bytes are immutable and are sent with a long-lived `Cache-Control` and an `ETag`.
 - Rate-limited requests return HTTP `429`, error code `rate_limited`, and a `Retry-After` header in seconds. Public health, playlist, and content requests do not consume authentication or upload limits.
 
 Every non-successful response uses this shape:
@@ -44,15 +44,17 @@ Every non-successful response uses this shape:
 | `PUT`    | `/api/admin/password`                         | Admin session | CSRF header, password change        | `204 No Content`                     |
 | `DELETE` | `/api/admin/password`                         | Admin session | CSRF header, current password       | `204 No Content`                     |
 | `GET`    | `/health`                                     | Public        | None                                | Health status                        |
-| `POST`   | `/api/media`                                  | Ingest        | Multipart image and attribution     | Media record                         |
+| `POST`   | `/api/media`                                  | Ingest        | Multipart file and attribution      | Media record                         |
 | `GET`    | `/api/media`                                  | Admin         | Optional `cursor` and `limit` query | Paginated media list                 |
 | `GET`    | `/api/media/{id}`                             | Admin         | None                                | Media record                         |
+| `GET`    | `/api/media/{id}/status`                      | Ingest        | None                                | Conversion status                    |
 | `PATCH`  | `/api/media/{id}`                             | Admin         | Non-empty media update              | Updated media record                 |
 | `DELETE` | `/api/media/{id}`                             | Admin         | None                                | `204 No Content`                     |
-| `GET`    | `/api/media/{id}/content`                     | Admin         | None                                | Normalized image bytes               |
+| `GET`    | `/api/media/{id}/content`                     | Admin         | Optional byte range                 | Normalized media bytes               |
 | `GET`    | `/api/media/{id}/thumbnail`                   | Admin         | None                                | Preview image bytes                  |
-| `GET`    | `/api/playlist`                               | Public        | None                                | Enabled media and gallery settings   |
-| `GET`    | `/media/{id}`                                 | Public        | None                                | Normalized image bytes               |
+| `GET`    | `/api/playlist`                               | Public        | Optional `include=video` query      | Enabled media and gallery settings   |
+| `GET`    | `/media/{id}`                                 | Public        | Optional byte range                 | Normalized media bytes               |
+| `GET`    | `/media/{id}/poster`                          | Public        | None                                | Still image of a video               |
 | `GET`    | `/api/settings`                               | Admin         | None                                | Gallery settings                     |
 | `PATCH`  | `/api/settings`                               | Admin         | Non-empty settings update           | Updated gallery settings             |
 | `POST`   | `/api/telegram/contributors`                  | Ingest        | Telegram identity                   | Contributor record                   |
@@ -125,15 +127,15 @@ The healthy response uses HTTP `200`. If the database readiness probe fails, the
 
 The ingestion credential is required. An administration session is accepted only when the operator explicitly enables administration uploads; otherwise a valid session is answered `403` with error code `administration_ingestion_disabled`, never the `401` that means an expired session. That code names the deployment setting as the cause, so a client can tell it apart from the other refusals this route answers with `403`. The same code answers every ingestion route, so it says that this session may not ingest, not that this particular route is closed.
 
-| Field              | Required | Description                                                           |
-| ------------------ | -------- | --------------------------------------------------------------------- |
-| `file`             | Yes      | JPEG, PNG, WebP, HEIC, or HEIF bytes; the server verifies the content |
-| `originalFilename` | Yes      | Original client filename, treated as untrusted input                  |
-| `source`           | Yes      | `telegram`, `admin`, or `api`                                         |
-| `sourceId`         | No       | Source-specific contributor identifier, such as a Telegram user ID    |
-| `authorName`       | No       | Display name supplied by the trusted client                           |
+| Field              | Required | Description                                                                           |
+| ------------------ | -------- | ------------------------------------------------------------------------------------- |
+| `file`             | Yes      | JPEG, PNG, WebP, HEIC, HEIF, MP4, or QuickTime bytes; the server verifies the content |
+| `originalFilename` | Yes      | Original client filename, treated as untrusted input                                  |
+| `source`           | Yes      | `telegram`, `admin`, or `api`                                                         |
+| `sourceId`         | No       | Source-specific contributor identifier, such as a Telegram user ID                    |
+| `authorName`       | No       | Display name supplied by the trusted client                                           |
 
-A successful upload returns `201 Created` with an administrative media record:
+A successful photo upload returns `201 Created` with an administrative media record:
 
 ```json
 {
@@ -153,6 +155,66 @@ A successful upload returns `201 Created` with an administrative media record:
   "height": 1080
 }
 ```
+
+A video must be an MP4 or QuickTime file with H.264, HEVC, or MPEG-4 video, last at most 10 minutes, and measure at most 4096 pixels on either side. The server checks this during the request, stores the original, and answers `202 Accepted` with the record while the conversion waits in a queue. Videos are converted one at a time, in upload order:
+
+```json
+{
+  "id": "0b0f6a52-6d0c-4f0e-9d0a-6a1f0f1f5c11",
+  "storedFilename": "0b0f6a52-6d0c-4f0e-9d0a-6a1f0f1f5c11.mp4",
+  "originalFilename": "beach.mov",
+  "mediaType": "video",
+  "mimeType": "video/mp4",
+  "status": "processing",
+  "uploadedAt": "2026-12-27T10:15:30.000Z",
+  "source": "telegram",
+  "sourceId": "123456",
+  "enabled": true,
+  "sortOrder": 5,
+  "width": 2160,
+  "height": 3840,
+  "durationMs": 14200
+}
+```
+
+| Field         | Present     | Meaning                                                                                  |
+| ------------- | ----------- | ---------------------------------------------------------------------------------------- |
+| `status`      | Always      | `processing`, `ready`, or `failed`; a photo is always `ready`                            |
+| `failureCode` | Failed only | Why the conversion failed; see below                                                     |
+| `durationMs`  | Videos only | Length in milliseconds                                                                   |
+| `width`       | Always      | As displayed; for a video, the size of the original until it is `ready`, then of the MP4 |
+| `height`      | Always      | The same                                                                                 |
+
+| Failure code  | Meaning                                                                               |
+| ------------- | ------------------------------------------------------------------------------------- |
+| `unreadable`  | The file passed the first check but could not be decoded                              |
+| `timeout`     | The conversion stopped making progress; one that is merely slow is never given up     |
+| `interrupted` | The server stopped unexpectedly three times during it; ordinary restarts do not count |
+| `internal`    | The server's fault, such as a full disk; its log has the details                      |
+
+A failed video is not retried, its original is removed, and its record stays until an administrator deletes it. Media in every state counts toward `HOME_GALLERY_MAX_STORED_FILES`.
+
+Refused files are answered as follows, and the message names the reason so that it can be shown to the sender:
+
+| Status | Code                     | Cause                                                                                       |
+| ------ | ------------------------ | ------------------------------------------------------------------------------------------- |
+| `413`  | `payload_too_large`      | Larger than `HOME_GALLERY_MAX_UPLOAD_BYTES`                                                 |
+| `415`  | `unsupported_media_type` | An image format, video format, or codec the server does not accept, or a file without video |
+| `422`  | `validation_failed`      | An unreadable file, a video that is too long, or a frame that is too large                  |
+
+### Media status
+
+`GET /api/media/{id}/status` lets an ingestion client follow a conversion. It takes the same credential as an upload and returns nothing else about the record, which stays limited to administrators:
+
+```json
+{
+  "id": "0b0f6a52-6d0c-4f0e-9d0a-6a1f0f1f5c11",
+  "status": "failed",
+  "failureCode": "timeout"
+}
+```
+
+`failureCode` is present only when `status` is `failed`. An unknown, malformed, or deleted identifier returns `404`.
 
 ### List and mutate media
 
@@ -182,6 +244,8 @@ The response is the complete updated media record. `GET /api/media/{id}` returns
 
 An unknown or malformed media identifier is reported as `not_found`.
 
+`DELETE /api/media/{id}` works in every state. Deleting a video that is being converted stops the conversion first.
+
 ### Playlist and content
 
 `GET /api/playlist` exposes only enabled media. It omits contributor and internal storage metadata:
@@ -206,17 +270,51 @@ An unknown or malformed media identifier is reported as `not_found`.
 }
 ```
 
+Videos are left out of this response, because a gallery page that predates them rejects a playlist that contains one, and a wall display can keep such a page open for weeks. A gallery that can play them asks with `GET /api/playlist?include=video`; other values of `include` are ignored. The response then contains converted videos in playlist order as well, and a top-level `video` object. `settings` keeps exactly the keys shown above:
+
+```json
+{
+  "items": [
+    {
+      "id": "0b0f6a52-6d0c-4f0e-9d0a-6a1f0f1f5c11",
+      "contentUrl": "/media/0b0f6a52-6d0c-4f0e-9d0a-6a1f0f1f5c11",
+      "posterUrl": "/media/0b0f6a52-6d0c-4f0e-9d0a-6a1f0f1f5c11/poster",
+      "mimeType": "video/mp4",
+      "width": 1080,
+      "height": 1920,
+      "durationMs": 14200
+    }
+  ],
+  "settings": {
+    "slideDurationMs": 8000,
+    "fadeDurationMs": 1000,
+    "playbackMode": "sequential",
+    "imageFit": "blur"
+  },
+  "video": {
+    "sound": false,
+    "maxDurationMs": 60000
+  }
+}
+```
+
+`video.sound` says whether to play videos with sound, and `video.maxDurationMs` when to leave a longer one. Both are fixed for now. In the typed client the option is `getPlaylist({ includeVideo: true })`.
+
 Items are listed in playlist order. `settings.playbackMode` tells the client whether to play them in that order or to shuffle them, so the response itself stays deterministic. `width` and `height` describe the stored image after its EXIF orientation has been applied, which is what lets the client resolve `settings.imageFit` per photo.
 
-`GET /media/{id}` returns the normalized image bytes for an enabled item. Missing, disabled, or unavailable content uses the structured error response, and all three cases answer identically so an unauthenticated caller cannot tell them apart. Successful responses are immutable and carry an ETag, because stored bytes never change.
+`GET /media/{id}` returns the normalized bytes of an enabled item. Missing, disabled, unconverted, or unavailable content uses the structured error response, and all of these cases answer identically so an unauthenticated caller cannot tell them apart. Successful responses are immutable and carry an ETag, because stored bytes never change.
+
+This route and `GET /api/media/{id}/content` announce `Accept-Ranges: bytes` and honor a single byte range, which Safari requires to play a video. `bytes=0-99`, `bytes=100-`, and `bytes=-100` are answered with `206 Partial Content` and `Content-Range`. A range that starts past the end is answered with `416`, error code `range_not_satisfiable`, and the size of the file in `Content-Range: bytes */<size>`. `If-Range` is compared with the ETag of the public route. A request for several ranges, a malformed one, or one whose `If-Range` does not match gets the whole file with `200`.
+
+`GET /media/{id}/poster` returns a still of an enabled, converted video as WebP, at most 480 pixels on its longest edge. It is sent as `public, no-cache` with an ETag, because the still can be made again under the same URL. A photo, and a video that has no still yet, answer `404`; a gallery should play such a video without it.
 
 Playlist items may additionally contain `variants`, an array of up to three `{ "contentUrl": "/media/{id}/display/v1/1280", "width": 1280, "height": 853 }` objects describing available display images. It is optional for compatibility with existing servers and clients. The item-level `width`, `height`, and `contentUrl` always retain their full-resolution meaning. The typed client's `getPlaylist()` preserves this optional field. Clients should use a variant adequate for their rendered size and pixel density, retaining `contentUrl` as fallback.
 
 `GET /media/{id}/display/v1/{edge}` accepts only `1280`, `1920`, or `2560`. It serves an enabled photo's WebP derivative with a version/size-specific ETag and the same immutable cache policy as full-size media. Hidden and unknown media return the same `404`, including conditional requests. A missing or unreadable derivative serves the full-size image with its full-size ETag and `no-store`, so it cannot permanently cache a fallback at a variant URL. GET, HEAD, and conditional requests are supported; requesting a size never generates a file. See [display variant policy and validation](DISPLAY_VARIANTS.md).
 
-`GET /api/media/{id}/content` returns the same bytes for a disabled item as well, at full resolution. It accepts the session cookie, so a plain `<img>` element authenticates itself, and it answers `no-store` because visibility is mutable state. A caller without a valid credential gets the same `not_found` response as one asking for an identifier that does not exist. The bundled administration application no longer calls it — its cards use the thumbnail route below — so it stands as the way any administrative client reaches the full bytes of a photo it has hidden.
+`GET /api/media/{id}/content` returns the same bytes for a disabled item as well, at full resolution. A video that is not converted has none, and answers `404` here too. It accepts the session cookie, so a plain `<img>` element authenticates itself, and it answers `no-store` because visibility is mutable state. A caller without a valid credential gets the same `not_found` response as one asking for an identifier that does not exist. The bundled administration application no longer calls it — its cards use the thumbnail route below — so it stands as the way any administrative client reaches the full bytes of a photo it has hidden.
 
-`GET /api/media/{id}/thumbnail` answers the same way but with a small WebP derivative whose longest edge is at most 480 pixels, so listing a whole library costs bytes proportional to what an administration card shows rather than to the camera's resolution. The derivative is written next to the normalized image during upload and backfilled in the background after a restart, so a record may not have one yet; the full image is served in its place instead of failing the preview. Authentication and visibility behave exactly as on the content route.
+`GET /api/media/{id}/thumbnail` answers the same way but with a small WebP derivative whose longest edge is at most 480 pixels, so listing a whole library costs bytes proportional to what an administration card shows rather than to the camera's resolution. The derivative is written next to the normalized image during upload and backfilled in the background after a restart, so a record may not have one yet; the full image is served in its place instead of failing the preview. A video has no such stand-in: until its still exists, this route answers `404`. Authentication and visibility behave exactly as on the content route.
 
 Its caching does not. The response is `private, no-cache` with an ETag rather than `no-store`: the route answers a hidden and a visible photo identically, so nothing in the response depends on the mutable state that `no-store` protects on the content route, while `no-cache` still forces an authenticated request before a stored copy is used. A reload of the administration panel therefore revalidates instead of transferring the library again. A revalidation without a valid session is refused like any other unauthenticated request; it never answers `304`.
 

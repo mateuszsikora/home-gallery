@@ -1,4 +1,5 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { chmod, readFile, writeFile } from 'node:fs/promises';
+import { delimiter, join } from 'node:path';
 
 import { API_ROUTES } from '@home-gallery/shared-types';
 import type { FastifyInstance } from 'fastify';
@@ -12,6 +13,7 @@ import {
   thumbnailFilename,
 } from '../src/media/thumbnails.js';
 import {
+  createShortTestClip,
   createTemporaryDataDirectory,
   createTestAdminSession,
   createTestConfig,
@@ -113,9 +115,10 @@ describe('administration thumbnail backfill', () => {
     });
   });
 
-  it('is not stopped by videos ahead of a photograph', async () => {
+  it('is not stopped by unconverted videos ahead of a photograph', async () => {
     for (let index = 0; index < 12; index += 1) {
-      await storeTestVideo(app);
+      const { record } = await storeTestVideo(app, { status: 'processing' });
+      app.mediaRepository.markFailed(record.id, 'internal');
     }
     const { record } = await storeTestImage(app);
 
@@ -125,6 +128,63 @@ describe('administration thumbnail backfill', () => {
       stopped: false,
     });
     await expect(readThumbnail(record.storedFilename)).resolves.toBeDefined();
+  });
+
+  it('rebuilds the missing preview of a converted video', async () => {
+    const { record } = await storeTestVideo(app);
+    await writeFile(
+      app.mediaStorage.resolveMediaPath(record.storedFilename),
+      await createShortTestClip(),
+    );
+
+    await expect(backfill().finished).resolves.toEqual({
+      created: 1,
+      failed: 0,
+      stopped: false,
+    });
+    expect(
+      await sharp(await readThumbnail(record.storedFilename)).metadata(),
+    ).toMatchObject({ format: 'webp', width: 320, height: 180 });
+    expect(await app.mediaStorage.pruneTemporaryFiles()).toBe(0);
+  });
+
+  it('kills ffmpeg when it is stopped while reading a video', async () => {
+    const { record } = await storeTestVideo(app);
+    const program = join(dataDirectory, 'ffmpeg');
+    await writeFile(
+      program,
+      `#!/bin/sh\necho $$ > '${dataDirectory}/pid'\nexec sleep 30\n`,
+    );
+    await chmod(program, 0o755);
+    vi.stubEnv('PATH', `${dataDirectory}${delimiter}${process.env['PATH']}`);
+
+    try {
+      const pass = backfill();
+      const pid = await vi.waitFor(
+        async () => {
+          const value = Number(
+            await readFile(join(dataDirectory, 'pid'), 'utf8'),
+          );
+          expect(value).toBeGreaterThan(0);
+          return value;
+        },
+        { timeout: 5_000 },
+      );
+      await pass.stop();
+
+      expect(() => process.kill(pid, 0)).toThrow('ESRCH');
+      await expect(pass.finished).resolves.toEqual({
+        created: 0,
+        failed: 0,
+        stopped: true,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    expect(
+      await app.mediaStorage.exists(thumbnailFilename(record.storedFilename)),
+    ).toBe(false);
   });
 
   it('keeps going when bad files are spread through a healthy library', async () => {

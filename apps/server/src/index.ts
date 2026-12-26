@@ -12,5 +12,6 @@ export * from './media/image-normalizer.js';
 export * from './media/thumbnail-backfill.js';
 export * from './media/thumbnails.js';
 export * from './media/video-converter.js';
+export * from './media/video-worker.js';
 export * from './shutdown.js';
 export * from './storage/media-storage.js';

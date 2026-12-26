@@ -128,6 +128,16 @@ export const mediaRecordSchema = z
 
 export type MediaRecord = z.infer<typeof mediaRecordSchema>;
 
+/** What an ingestion client may learn about something it has uploaded. */
+export const mediaStatusResponseSchema = z.object({
+  id: mediaIdSchema,
+  status: mediaStatusSchema,
+  /** Present only when `status` is `failed`. */
+  failureCode: mediaFailureCodeSchema.optional(),
+});
+
+export type MediaStatusResponse = z.infer<typeof mediaStatusResponseSchema>;
+
 export const DEFAULT_MEDIA_LIST_LIMIT = 50;
 export const MAX_MEDIA_LIST_LIMIT = 100;
 

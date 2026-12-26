@@ -172,7 +172,7 @@ Startup fails early when required secrets, Telegram IDs, ports, upload and downl
 - Treat the default HTTP endpoints as trusted-LAN services. Enable the supported TLS profile or use an authenticated private network before crossing an untrusted network; the one-time browser password exchange and ingestion bearer requests are otherwise sent in cleartext over HTTP.
 - The empty CORS allowlist is the production default because gallery and administration traffic is same-origin through nginx. Use explicit same-site origins for split-origin development; explicit origins enable credentialed CORS for the administration cookie. `*` cannot support credentialed sessions and should not be used for an exposed deployment.
 - Browser administration uses a bounded, short-lived, opaque HttpOnly session cookie. SameSite strictness and the required custom header protect cookie-authenticated mutations against CSRF. The TLS profile marks the cookie `Secure`, and authorization and cookie headers are redacted from API logs.
-- The administration password is stored only as a salted scrypt hash, is never logged, and is never returned by the API. A rejected password consumes the same bounded authentication limit as any other failed credential. The API rejects missing or invalid credentials before reading upload bodies. It validates multipart counts and sizes, verifies image bytes, limits decoded pixels, applies EXIF orientation, and stores only normalized WebP files with server-generated names.
+- The administration password is stored only as a salted scrypt hash, is never logged, and is never returned by the API. A rejected password consumes the same bounded authentication limit as any other failed credential. The API rejects missing or invalid credentials before reading upload bodies. It validates multipart counts and sizes, verifies image bytes, limits decoded pixels, applies EXIF orientation, and serves only normalized WebP and converted MP4 files with server-generated names.
 - Telegram authorization occurs before file lookup or download. Both declared and streamed download sizes are bounded, and secrets are redacted from bot and API error logs.
 - Containers run without added Linux capabilities, with read-only root filesystems and `no-new-privileges`. The web applications send a restrictive Content Security Policy and other defensive browser headers.
 - Keep `.env` at mode `600`, rotate the BotFather and ingestion credentials and the administration password after suspected disclosure, and never paste them into issue, pull request, or diagnostic output.
@@ -184,7 +184,8 @@ The complete authorization, input, dependency, recovery, and MVP review is recor
 The `home-gallery-data` Compose volume contains all state:
 
 - `home-gallery.db` plus SQLite WAL files;
-- normalized WebP media, administration thumbnails, and display variants;
+- normalized WebP photos, converted MP4 videos, preview thumbnails, and display variants;
+- the original of each video that still waits for its conversion, as `<id>.source`;
 - temporary upload files while a request is in progress.
 
 The server container runs as UID/GID `1000`, has a read-only root filesystem, and can write only its data volume and temporary filesystem. The bot also runs as a non-root user. Web containers use unprivileged nginx on port `8080` inside the network.
@@ -239,7 +240,7 @@ After every restore test:
 4. upload and delete a disposable image;
 5. retain the pre-restore safety archive until the result is accepted.
 
-The repository automates this sequence with `npm run test:compose`: it starts an isolated test project, uploads an image, restarts the stack, backs it up, deletes it, restores it, and verifies metadata and bytes. The test project and volume are removed on completion.
+The repository automates this sequence with `npm run test:compose`: it starts an isolated test project, uploads an image, restarts the stack, backs it up, deletes it, restores it, and verifies metadata and bytes. It also converts two generated videos, and reads one of them through both web proxies with a client that pauses. The test project and volume are removed on completion.
 
 The smoke test also verifies passwordless session creation, setting an administration password, the refusal of a missing or wrong one, cookie-authenticated reads, CSRF enforcement, logout, restart invalidation, ingestion and administration scope separation, visibility through both web proxies, an unauthenticated rejection, and a clean server exit after `SIGTERM`. Set `HOME_GALLERY_SMOKE_REPORT_RESOURCES=1` to include an idle CPU and memory snapshot in its output.
 
@@ -267,6 +268,16 @@ bash deploy.sh
 ```
 
 Always take a backup before upgrading. A future release may include a database migration that older application code cannot read. In that case, restore the backup made immediately before the upgrade as well as pinning the older image tag.
+
+### Upgrading to the release that stores videos
+
+- **Displays:** reload each display once after the upgrade to see videos. A gallery page that was open before keeps showing photos, including new ones, but no videos.
+- **Rollback:** an older image cannot read video records. Before you pin an older tag, delete every video in the administration application, or restore the backup made before the upgrade.
+- **Restarts and backups:** a conversion that is interrupted by a restart, an upgrade, or `backup.sh` starts over afterwards, as often as needed. Only a server that dies three times while converting the same video, for example because it runs out of memory, gives that video up.
+
+A video whose preview file is missing gets a new one at the next start, like a photograph does. To have all previews made again, stop the server and remove `*.thumb.webp`.
+
+### Background work after an upgrade
 
 The first start after upgrading past the release that introduced administration previews generates a preview derivative for every photograph already stored. The pass runs in the background, one photograph at a time, so the server answers requests throughout it and logs `Administration thumbnail backfill finished` when it is done. Until a photograph has its derivative, its administration card loads the full image as before. An interrupted pass resumes on the next start. Ten failures in a row — a full volume, an unwritable media directory — abandon the pass with `Giving up on administration thumbnails after repeated failures` rather than logging one line per photograph; fix the storage and restart.
 
@@ -304,7 +315,9 @@ CI does not deliver those images to a host. Deployment is a separate, operator-d
 
 ## Capacity and routine operations
 
-Each photo occupies two files: the normalized WebP image the gallery plays, and a preview derivative of at most 480 pixels on its longest edge that the administration panel lists. Normalized images are often smaller than camera originals, but capacity depends heavily on resolution and content; the derivative adds roughly 20–60 KB per photo, which is a small fraction of the image it belongs to. `HOME_GALLERY_MAX_STORED_FILES` counts photographs rather than files on disk, so the limit still means the same number of photographs after this addition. Establish a baseline after importing a representative batch:
+Each photo occupies two files: the normalized WebP image the gallery plays, and a preview derivative of at most 480 pixels on its longest edge that the administration panel lists. Normalized images are often smaller than camera originals, but capacity depends heavily on resolution and content; the derivative adds roughly 20–60 KB per photo, which is a small fraction of the image it belongs to. `HOME_GALLERY_MAX_STORED_FILES` counts photographs and videos rather than files on disk, and includes videos that are waiting for conversion or have failed it.
+
+Videos need far more space than photos. The bitrate is capped at about 6 Mbit/s, so a 10-minute video at that ceiling takes about 450 MB. Every daily backup contains it again: with backups kept for the default 14 days, that one video adds over 6 GB. While a video is being converted, its original and the unfinished result exist side by side; the original is removed afterwards. Lower `HOME_GALLERY_BACKUP_RETENTION_DAYS` if the backup disk is small. Establish a baseline after importing a representative batch:
 
 ```bash
 docker system df -v
@@ -329,6 +342,7 @@ Routine checks should cover:
 - **The deploy script rejects `.env`:** run `chmod 600 .env`.
 - **The gallery or admin is unhealthy:** check the server health and the private `home-gallery` network first; both web health endpoints proxy the API. The web containers resolve `server` through Docker's DNS on every request, caching the answer for 10 seconds, so a server that came back on a new address is picked up without restarting them. They also set `ndots:1`, which makes Docker answer an unknown bare `server` itself instead of forwarding it to your LAN's DNS while the server container is absent. A web log may name the old `upstream` address for those few seconds after a move. If it keeps doing so, check the image with `docker exec <web-container> grep -n 'resolver 127.0.0.11' /etc/nginx/conf.d/default.conf`; no match means the image predates that behavior, so upgrade it.
 - **A web container exits at start with `HOME_GALLERY_WEB_BUNDLE must be gallery or admin`:** its Compose service does not say which bundle to serve. Use the repository's `docker-compose.yml`, or add the setting as described in [Upgrading to the two-image release](#upgrading-to-the-two-image-release).
+- **A video never appears:** read its status in `GET /api/media`, and search the server log for `Could not convert a video`. One that is still `processing` waits for its turn or for a slow host; [VALIDATION.md](VALIDATION.md#video-conversion-time) shows how to measure yours.
 - **The server cannot write data:** inspect volume ownership and confirm the container still runs as UID/GID `1000`.
 - **The bot exits:** validate the BotFather token and the ingestion credential, then inspect bot logs.
 - **A contributor is stuck waiting:** confirm their request is listed under **Contributors** in the administration application and approve it there; the bot reports every contact it could not register.

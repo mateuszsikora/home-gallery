@@ -8,17 +8,22 @@ import {
   type MediaListQuery,
   type MediaListResponse,
   type MediaRecord,
+  type MediaStatusResponse,
 } from '@home-gallery/shared-types';
 import type { FastifyInstance } from 'fastify';
 
 import { InvalidCursorError } from '../database/media-repository.js';
 import { displayVariantFilename } from '../media/display-variants.js';
 import { thumbnailFilename } from '../media/thumbnails.js';
+import { videoSourceFilename } from '../media/video-worker.js';
 import { NO_STORE_CACHE_CONTROL } from './cache.js';
 import { ApiError } from './errors.js';
 
 /** Fastify parameter form of `API_ROUTES.mediaById`. */
 const MEDIA_BY_ID_ROUTE = `${API_ROUTES.media}/:id`;
+
+/** Fastify parameter form of `API_ROUTES.mediaStatusById`. */
+const MEDIA_STATUS_ROUTE = `${MEDIA_BY_ID_ROUTE}/status`;
 
 interface MediaIdParams {
   id: string;
@@ -88,9 +93,11 @@ const listMedia = (
 };
 
 /**
- * Administrative media routes. Every one of them requires the bearer token and
- * exposes the full record, including contributor and storage metadata that the
- * public playlist deliberately omits.
+ * Administrative media routes. Every one of them requires the administration
+ * session and exposes the full record, including contributor and storage
+ * metadata that the public playlist deliberately omits. The status route is the
+ * exception: an ingestion client uses it to learn how a conversion went, and it
+ * says nothing else.
  */
 export const registerMediaRoutes = (app: FastifyInstance): void => {
   const protectedRoute = { onRequest: app.requireAdministrationSession };
@@ -112,6 +119,21 @@ export const registerMediaRoutes = (app: FastifyInstance): void => {
       reply
         .header('cache-control', NO_STORE_CACHE_CONTROL)
         .send(requireMedia(app, request.params.id)),
+  );
+
+  app.get<{ Params: MediaIdParams }>(
+    MEDIA_STATUS_ROUTE,
+    { onRequest: app.requireIngestionToken },
+    async (request, reply) => {
+      const { id, status, failureCode } = requireMedia(app, request.params.id);
+      const body: MediaStatusResponse = {
+        id,
+        status,
+        ...(failureCode === undefined ? {} : { failureCode }),
+      };
+
+      return reply.header('cache-control', NO_STORE_CACHE_CONTROL).send(body);
+    },
   );
 
   app.patch<{ Params: MediaIdParams }>(
@@ -168,6 +190,27 @@ export const registerMediaRoutes = (app: FastifyInstance): void => {
           { err: error, mediaId: record.id },
           'Deleted media left a temporary file for startup cleanup',
         );
+      }
+
+      if (record.mediaType === 'video') {
+        // Waits until ffmpeg is gone, so nothing it was writing comes back. The
+        // conversion may also have published its result between the rename above
+        // and the deletion of the row.
+        await app.videoWorker.cancel(record.id);
+
+        for (const filename of [
+          videoSourceFilename(record.id),
+          record.storedFilename,
+        ]) {
+          try {
+            await app.mediaStorage.remove(filename);
+          } catch (error) {
+            request.log.warn(
+              { err: error, mediaId: record.id, filename },
+              'Deleted media left a video file behind',
+            );
+          }
+        }
       }
 
       // The preview derivative is unreachable once the row is gone, so it is

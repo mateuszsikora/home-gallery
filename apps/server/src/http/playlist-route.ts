@@ -1,5 +1,7 @@
 import {
   API_ROUTES,
+  DEFAULT_VIDEO_PLAYBACK,
+  PLAYLIST_VIDEO_QUERY,
   toPlaylistItem,
   type PlaylistResponse,
 } from '@home-gallery/shared-types';
@@ -13,12 +15,26 @@ import { NO_STORE_CACHE_CONTROL } from './cache.js';
  * who disables a photo expects the next poll to drop it. Items are returned in
  * storage order; `settings.playbackMode` tells the client whether to shuffle,
  * which keeps the response deterministic and testable.
+ *
+ * Videos are left out unless the request asks for them: a page that predates
+ * them rejects a whole playlist that contains one, and a wall display can keep
+ * such a page open for weeks.
  */
 export const registerPlaylistRoute = (app: FastifyInstance): void => {
-  app.get(API_ROUTES.playlist, async (request, reply) => {
+  app.get<{
+    Querystring: Record<string, string | string[] | undefined>;
+  }>(API_ROUTES.playlist, async (request, reply) => {
+    // A repeated parameter arrives as an array.
+    const includeVideo = [request.query.include]
+      .flat()
+      .includes(PLAYLIST_VIDEO_QUERY.include);
     const items = [];
     for (const record of app.mediaRepository.listEnabled()) {
-      const variants = await availableDisplayVariants(record, app.mediaStorage);
+      if (record.mediaType === 'video' && !includeVideo) continue;
+      const variants =
+        record.mediaType === 'image'
+          ? await availableDisplayVariants(record, app.mediaStorage)
+          : [];
       // Visibility may change while reading the filesystem.
       if (app.mediaRepository.findById(record.id)?.enabled !== true) continue;
       items.push({
@@ -29,6 +45,7 @@ export const registerPlaylistRoute = (app: FastifyInstance): void => {
     const playlist: PlaylistResponse = {
       items,
       settings: app.settingsRepository.read(),
+      ...(includeVideo ? { video: DEFAULT_VIDEO_PLAYBACK } : {}),
     };
 
     return reply.header('cache-control', NO_STORE_CACHE_CONTROL).send(playlist);

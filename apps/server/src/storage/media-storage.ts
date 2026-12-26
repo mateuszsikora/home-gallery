@@ -72,14 +72,22 @@ export interface TemporaryMediaFile {
   discard(): Promise<void>;
 }
 
+/** Positions of the first and the last byte to read, both included. */
+export interface ByteRange {
+  readonly start: number;
+  readonly end: number;
+}
+
 /**
  * An open stored file. The size is read from the same descriptor the stream
  * uses, so a concurrent deletion cannot make the two disagree. The caller must
- * consume or destroy the stream, which closes the descriptor.
+ * either close the file or take its stream once and consume or destroy that,
+ * which closes the descriptor as well.
  */
 export interface OpenMediaFile {
   readonly size: number;
-  readonly stream: Readable;
+  stream(range?: ByteRange): Readable;
+  close(): Promise<void>;
 }
 
 /** A stored file moved out of public view while its database row is deleted. */
@@ -98,6 +106,8 @@ export interface MediaStorage {
   exists(storedFilename: string): Promise<boolean>;
   openForRead(storedFilename: string): Promise<OpenMediaFile | undefined>;
   remove(storedFilename: string): Promise<boolean>;
+  /** Names of the stored files that end with a suffix. */
+  listBySuffix(suffix: string): Promise<string[]>;
   stageRemoval(storedFilename: string): Promise<StagedMediaRemoval | undefined>;
   pruneTemporaryFiles(): Promise<number>;
 }
@@ -211,7 +221,11 @@ export const createMediaStorage = (rootDirectory: string): MediaStorage => {
 
       try {
         const { size } = await handle.stat();
-        return { size, stream: handle.createReadStream() };
+        return {
+          size,
+          stream: (range) => handle.createReadStream(range),
+          close: () => handle.close(),
+        };
       } catch (error) {
         await handle.close();
         throw error;
@@ -230,6 +244,9 @@ export const createMediaStorage = (rootDirectory: string): MediaStorage => {
         throw error;
       }
     },
+
+    listBySuffix: async (suffix) =>
+      (await readdir(mediaDirectory)).filter((name) => name.endsWith(suffix)),
 
     stageRemoval: async (storedFilename) => {
       const source = resolveMediaPath(storedFilename);

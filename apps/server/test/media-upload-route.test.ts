@@ -9,17 +9,28 @@ import {
 } from '@home-gallery/shared-types';
 import type { FastifyInstance } from 'fastify';
 import sharp from 'sharp';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 
 import { createApp } from '../src/app.js';
 import {
   THUMBNAIL_MAX_EDGE,
   thumbnailFilename,
 } from '../src/media/thumbnails.js';
+import * as converter from '../src/media/video-converter.js';
 import {
   adminMutationHeaders,
   approveTestContributor,
+  createShortTestClip,
   createTemporaryDataDirectory,
+  createTestClip,
   createTestAdminSession,
   createTestConfig,
   removeTemporaryDataDirectory,
@@ -621,5 +632,107 @@ describe('POST /api/media', () => {
       'internal_error',
     );
     await expectEmptyStorage();
+  });
+
+  describe('videos', { timeout: 60_000 }, () => {
+    let clip: Buffer;
+    const refused: Record<string, Buffer> = {};
+
+    beforeAll(async () => {
+      const source = (size: string): string[] => [
+        ...['-i', `testsrc2=s=${size}:r=2:d=1`],
+      ];
+      const h264 = ['-c:v', 'libx264', '-preset', 'ultrafast'];
+      const entries = await Promise.all([
+        createTestClip([...source('64x64'), '-c:v', 'prores_ks'], 'mov'),
+        createTestClip([...source('64x64'), '-c:v', 'mjpeg'], 'mkv'),
+        createTestClip(['-i', 'sine=d=1', '-c:a', 'aac']),
+        // A still picture, to stay below the upload limit of these tests.
+        createTestClip(['-i', 'color=gray:s=64x64:r=1:d=601', ...h264]),
+        createTestClip([...source('4098x64'), ...h264]),
+      ]);
+      clip = await createShortTestClip();
+      ['prores', 'matroska', 'sound', 'long', 'wide'].forEach((name, index) => {
+        refused[name] = entries[index]!;
+      });
+      refused['truncated'] = clip.subarray(0, clip.byteLength / 2);
+    });
+
+    it.each([
+      ['prores', 415, 'PRORES video format is not supported'],
+      ['matroska', 415, 'use MP4 or QuickTime'],
+      ['sound', 415, 'contains no video'],
+      ['truncated', 422, 'not a readable MP4 or QuickTime video'],
+      ['long', 422, 'longer than 10 minutes'],
+      ['wide', 422, 'larger than 4096 pixels'],
+    ])('refuses a %s file and says why', async (name, status, reason) => {
+      const response = await upload(validFields(), { bytes: refused[name]! });
+
+      expect(response.statusCode).toBe(status);
+      const { error } = apiErrorBodySchema.parse(response.json());
+      expect(error.code).toBe(
+        status === 415 ? 'unsupported_media_type' : 'validation_failed',
+      );
+      expect(error.message).toContain(reason);
+      await expectEmptyStorage();
+    });
+
+    it('refuses an unapproved contributor before probing the file', async () => {
+      const identify = vi.spyOn(converter, 'identifyMediaBrand');
+      const probe = vi.spyOn(converter, 'probeVideo');
+
+      const response = await upload(validFields({ sourceId: '999999' }), {
+        bytes: clip,
+      });
+
+      expect(response.statusCode).toBe(403);
+      expect(identify).not.toHaveBeenCalled();
+      expect(probe).not.toHaveBeenCalled();
+      await expectEmptyStorage();
+    });
+
+    it('removes the original when the database write fails', async () => {
+      vi.spyOn(app.mediaRepository, 'create').mockImplementation(() => {
+        throw new Error('simulated database failure');
+      });
+
+      const response = await upload(validFields(), { bytes: clip });
+
+      expect(response.statusCode).toBe(500);
+      await expectEmptyStorage();
+    });
+
+    it('does not blame the file when ffmpeg is unavailable', async () => {
+      vi.spyOn(converter, 'probeVideo').mockRejectedValue(
+        new converter.VideoToolError('Could not run ffprobe'),
+      );
+
+      const response = await upload(validFields(), { bytes: clip });
+
+      expect(response.statusCode).toBe(500);
+      expect(response.body).not.toContain('ffprobe');
+      await expectEmptyStorage();
+    });
+
+    it('counts videos in every state toward the stored-file limit', async () => {
+      await app.close();
+      app = await createApp(
+        createTestConfig(dataDirectory, { maxStoredFiles: 1 }),
+      );
+      vi.spyOn(converter, 'convertVideo').mockRejectedValue(new Error('no'));
+
+      expect((await upload(validFields(), { bytes: clip })).statusCode).toBe(
+        202,
+      );
+      expect((await upload(validFields(), { bytes: clip })).statusCode).toBe(
+        409,
+      );
+      await app.videoWorker.finished;
+      expect(app.mediaRepository.list().items[0]?.status).toBe('failed');
+      expect(
+        (await upload(validFields(), { bytes: await createImage() }))
+          .statusCode,
+      ).toBe(409);
+    });
   });
 });

@@ -85,6 +85,13 @@ export class UnsupportedVideoCodecError extends Error {
   }
 }
 
+export class UnsupportedVideoFormatError extends Error {
+  constructor() {
+    super('The video format is not supported; use MP4 or QuickTime');
+    this.name = 'UnsupportedVideoFormatError';
+  }
+}
+
 export class VideoTooLongError extends Error {
   constructor() {
     super(`The video is longer than ${MAX_VIDEO_DURATION_MS / 60_000} minutes`);
@@ -336,6 +343,36 @@ export const identifyMediaBrand = async (
     return (
       kinds[0] ??
       (['image', 'video'] as const).find((kind) => kinds.includes(kind))
+    );
+  } finally {
+    await handle.close();
+  }
+};
+
+/** What files of the other common video formats start with, by position. */
+const OTHER_VIDEO_SIGNATURES: readonly (readonly [number, string])[] = [
+  [0, '\x1a\x45\xdf\xa3'], // Matroska and WebM
+  [8, 'AVI '],
+  [0, 'FLV\x01'],
+  [0, '\x30\x26\xb2\x75\x8e\x66\xcf\x11'], // Windows Media
+  [0, '\0\0\x01\xba'], // MPEG program stream
+];
+
+/**
+ * Recognizes a video that is not an MP4 or QuickTime file, so that its sender
+ * can be told so instead of that it is a broken image.
+ */
+export const isOtherVideoFormat = async (path: string): Promise<boolean> => {
+  const handle = await open(path, 'r');
+
+  try {
+    const header = Buffer.alloc(16);
+    await handle.read(header, 0, 16, 0);
+
+    return OTHER_VIDEO_SIGNATURES.some(
+      ([offset, signature]) =>
+        header.toString('latin1', offset, offset + signature.length) ===
+        signature,
     );
   } finally {
     await handle.close();

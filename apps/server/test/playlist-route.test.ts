@@ -5,6 +5,7 @@ import {
 } from '@home-gallery/shared-types';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 
 import { createApp } from '../src/app.js';
 import {
@@ -12,7 +13,29 @@ import {
   createTestConfig,
   removeTemporaryDataDirectory,
   storeTestMedia,
+  storeTestVideo,
 } from './helpers.js';
+
+/** What a gallery page from before videos accepts, copied from that release. */
+const previousPlaylistSchema = z.object({
+  items: z.array(
+    z.object({
+      id: z.uuid(),
+      contentUrl: z.string().min(1),
+      mimeType: z.enum(['image/webp']),
+      width: z.int().positive(),
+      height: z.int().positive(),
+    }),
+  ),
+  settings: z
+    .object({
+      slideDurationMs: z.int(),
+      fadeDurationMs: z.int(),
+      playbackMode: z.enum(['sequential', 'shuffle']),
+      imageFit: z.enum(['contain', 'blur', 'auto']),
+    })
+    .strict(),
+});
 
 describe('GET /api/playlist', () => {
   let dataDirectory: string;
@@ -111,5 +134,53 @@ describe('GET /api/playlist', () => {
     });
 
     expect(response.statusCode).toBe(200);
+  });
+
+  it('leaves videos out unless they are asked for', async () => {
+    const photo = await storeTestMedia(app);
+    await storeTestVideo(app);
+
+    for (const url of [
+      API_ROUTES.playlist,
+      `${API_ROUTES.playlist}?include=audio`,
+    ]) {
+      const body = (await app.inject(url)).json();
+
+      expect(Object.keys(body)).toEqual(['items', 'settings']);
+      expect(
+        previousPlaylistSchema.parse(body).items.map(({ id }) => id),
+      ).toEqual([photo.record.id]);
+    }
+  });
+
+  it('includes ready videos in playlist order on request', async () => {
+    const video = await storeTestVideo(app);
+    const photo = await storeTestMedia(app);
+    await storeTestVideo(app, { status: 'processing' });
+    await storeTestVideo(app, { enabled: false });
+
+    const response = await app.inject(`${API_ROUTES.playlist}?include=video`);
+    const playlist = playlistResponseSchema.parse(response.json());
+
+    expect(playlist.items).toEqual([
+      {
+        id: video.record.id,
+        contentUrl: `/media/${video.record.id}`,
+        posterUrl: `/media/${video.record.id}/poster`,
+        mimeType: 'video/mp4',
+        width: 1920,
+        height: 1080,
+        durationMs: 2_000,
+      },
+      {
+        id: photo.record.id,
+        contentUrl: `/media/${photo.record.id}`,
+        mimeType: 'image/webp',
+        width: 1920,
+        height: 1080,
+      },
+    ]);
+    expect(playlist.settings).toEqual(DEFAULT_GALLERY_SETTINGS);
+    expect(playlist.video).toEqual({ sound: false, maxDurationMs: 60_000 });
   });
 });

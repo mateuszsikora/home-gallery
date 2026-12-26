@@ -23,6 +23,7 @@ export const API_ERROR_CODES = [
   'payload_too_large',
   'rate_limited',
   'unsupported_media_type',
+  'range_not_satisfiable',
   'internal_error',
 ] as const;
 
@@ -64,6 +65,7 @@ export const API_ERROR_STATUS: Record<ApiErrorCode, number> = {
   payload_too_large: 413,
   rate_limited: 429,
   unsupported_media_type: 415,
+  range_not_satisfiable: 416,
   internal_error: 500,
 };
 

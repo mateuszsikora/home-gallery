@@ -4,6 +4,7 @@ import {
   API_ERROR_STATUS,
   API_ROUTES,
   DEFAULT_GALLERY_SETTINGS,
+  DEFAULT_VIDEO_PLAYBACK,
   adminAuthStatusSchema,
   adminSessionSchema,
   apiErrorBodySchema,
@@ -149,6 +150,25 @@ describe('playlist and settings contracts', () => {
     });
   });
 
+  it('derives a playlist item for a video', () => {
+    expect(
+      toPlaylistItem({
+        ...mediaRecord,
+        mediaType: 'video',
+        mimeType: 'video/mp4',
+        durationMs: 14_200,
+      }),
+    ).toEqual({
+      id: mediaRecord.id,
+      contentUrl: `/media/${mediaRecord.id}`,
+      posterUrl: `/media/${mediaRecord.id}/poster`,
+      mimeType: 'video/mp4',
+      width: 1920,
+      height: 1080,
+      durationMs: 14_200,
+    });
+  });
+
   it('parses a playlist and its timing settings', () => {
     const item = toPlaylistItem(mediaRecord);
     const value = {
@@ -157,6 +177,9 @@ describe('playlist and settings contracts', () => {
     };
 
     expect(playlistResponseSchema.parse(value)).toEqual(value);
+
+    const withVideo = { ...value, video: DEFAULT_VIDEO_PLAYBACK };
+    expect(playlistResponseSchema.parse(withVideo)).toEqual(withVideo);
   });
 
   it('enforces settings limits and non-empty updates', () => {

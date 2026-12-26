@@ -39,6 +39,7 @@ import {
 } from './http/media-content-route.js';
 import { registerMediaRoutes } from './http/media-routes.js';
 import { registerMediaUploadRoute } from './http/media-upload-route.js';
+import { OpenMediaResponses } from './http/open-media-responses.js';
 import { registerPlaylistRoute } from './http/playlist-route.js';
 import { FixedWindowRateLimiter } from './http/rate-limit.js';
 import { registerSettingsRoutes } from './http/settings-routes.js';
@@ -51,6 +52,11 @@ import {
   startThumbnailBackfill,
   type ThumbnailBackfill,
 } from './media/thumbnail-backfill.js';
+import {
+  removeStaleVideoSources,
+  startVideoWorker,
+  type VideoWorker,
+} from './media/video-worker.js';
 import {
   createMediaStorage,
   type MediaStorage,
@@ -67,6 +73,9 @@ declare module 'fastify' {
     /** The background pass that gives older media its preview derivative. */
     thumbnailBackfill: ThumbnailBackfill;
     displayVariantWorker: DisplayVariantWorker;
+    /** Converts uploaded videos, one at a time. */
+    videoWorker: VideoWorker;
+    openMediaResponses: OpenMediaResponses;
   }
 }
 
@@ -132,6 +141,7 @@ export const createApp = async (
       createTelegramContributorRepository(database),
     );
     app.decorate('mediaStorage', storage);
+    app.decorate('openMediaResponses', new OpenMediaResponses());
 
     app.addHook('onSend', async (_request, reply, payload) => {
       reply
@@ -233,6 +243,13 @@ export const createApp = async (
       );
     }
 
+    // Before any upload can store an original whose row does not exist yet.
+    await removeStaleVideoSources({
+      log: app.log,
+      mediaRepository: app.mediaRepository,
+      mediaStorage: storage,
+    });
+
     // Started last, after everything that can still throw: a pass running while
     // `createApp` fails would read a database its own caller is about to close.
     const thumbnailBackfill = startThumbnailBackfill({
@@ -247,6 +264,21 @@ export const createApp = async (
       mediaStorage: storage,
     });
     app.decorate('displayVariantWorker', displayVariantWorker);
+    const videoWorker = startVideoWorker({
+      log: app.log,
+      mediaRepository: app.mediaRepository,
+      mediaStorage: storage,
+    });
+    app.decorate('videoWorker', videoWorker);
+
+    // Unlike `onClose`, this runs before Fastify waits for open responses, which
+    // a paused video player can hold past the whole shutdown budget. The running
+    // conversion must have returned its attempt before that budget is spent, or
+    // three ordinary restarts would fail the video.
+    app.addHook('preClose', async () => {
+      app.openMediaResponses.destroyAll();
+      await Promise.all([videoWorker.stop(), thumbnailBackfill.stop()]);
+    });
 
     // The backfill reads the database, so it has to stop before the connection
     // closes; that is why closing the connection lives in this hook. `stop`
@@ -256,6 +288,7 @@ export const createApp = async (
       await Promise.all([
         thumbnailBackfill.stop(),
         displayVariantWorker.stop(),
+        videoWorker.stop(),
       ]);
       database.close();
     });

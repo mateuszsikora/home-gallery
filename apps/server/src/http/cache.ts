@@ -17,3 +17,6 @@ export const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
  * of the API from storing one administrator's preview for anybody else.
  */
 export const PRIVATE_REVALIDATE_CACHE_CONTROL = 'private, no-cache';
+
+/** The same for a preview that anybody who can open the gallery may see. */
+export const PUBLIC_REVALIDATE_CACHE_CONTROL = 'public, no-cache';

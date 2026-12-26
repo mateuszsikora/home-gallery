@@ -5,6 +5,7 @@ import {
   apiErrorBodySchema,
   mediaListResponseSchema,
   mediaRecordSchema,
+  mediaStatusResponseSchema,
 } from '@home-gallery/shared-types';
 import type {
   FastifyInstance,
@@ -15,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createApp } from '../src/app.js';
 import { thumbnailFilename } from '../src/media/thumbnails.js';
+import { videoSourceFilename } from '../src/media/video-worker.js';
 import {
   adminMutationHeaders,
   createTemporaryDataDirectory,
@@ -22,6 +24,8 @@ import {
   createTestConfig,
   removeTemporaryDataDirectory,
   storeTestMedia,
+  storeTestVideo,
+  TEST_INGESTION_TOKEN,
 } from './helpers.js';
 
 const UNKNOWN_ID = '3f0f2c6c-2b1a-4a4f-9f2c-8f5a1d1c0f9b';
@@ -342,6 +346,36 @@ describe('media management routes', () => {
       expect(await readdir(app.mediaStorage.mediaDirectory)).toEqual([]);
     });
 
+    it.each(['processing', 'ready', 'failed'] as const)(
+      'removes every file of a %s video',
+      async (status) => {
+        const { record } = await storeTestVideo(app, { status: 'processing' });
+        if (status === 'ready') {
+          app.mediaRepository.markReady(record.id, {
+            width: 64,
+            height: 64,
+            durationMs: 1_000,
+          });
+        } else if (status === 'failed') {
+          app.mediaRepository.markFailed(record.id, 'internal');
+        }
+        for (const filename of [
+          videoSourceFilename(record.id),
+          thumbnailFilename(record.storedFilename),
+        ]) {
+          await writeFile(app.mediaStorage.resolveMediaPath(filename), 'bytes');
+        }
+
+        const response = await authenticated(
+          'DELETE',
+          API_ROUTES.mediaById(record.id),
+        );
+
+        expect(response.statusCode).toBe(204);
+        expect(await readdir(app.mediaStorage.mediaDirectory)).toEqual([]);
+      },
+    );
+
     it('is reported as missing on a second attempt', async () => {
       const { record } = await storeTestMedia(app);
 
@@ -397,6 +431,65 @@ describe('media management routes', () => {
       expect(response.statusCode).toBe(401);
       expect(app.mediaRepository.findById(record.id)).toEqual(record);
       expect(await app.mediaStorage.exists(record.storedFilename)).toBe(true);
+    });
+  });
+
+  describe('GET /api/media/{id}/status', () => {
+    const readStatus = (id: string, token: string | null) =>
+      app.inject({
+        method: 'GET',
+        url: API_ROUTES.mediaStatusById(id),
+        headers: token === null ? {} : { authorization: `Bearer ${token}` },
+      });
+
+    it('tells an ingestion client the state and nothing else', async () => {
+      const { record } = await storeTestVideo(app, {
+        status: 'processing',
+        authorName: 'Gallery contributor',
+      });
+
+      const processing = await readStatus(record.id, TEST_INGESTION_TOKEN);
+      expect(processing.statusCode).toBe(200);
+      expect(processing.headers['cache-control']).toBe('no-store');
+      expect(processing.json()).toEqual({
+        id: record.id,
+        status: 'processing',
+      });
+
+      app.mediaRepository.markFailed(record.id, 'timeout');
+
+      const failed = await readStatus(record.id, TEST_INGESTION_TOKEN);
+      expect(failed.json()).toEqual({
+        id: record.id,
+        status: 'failed',
+        failureCode: 'timeout',
+      });
+      expect(mediaStatusResponseSchema.parse(failed.json())).toEqual(
+        failed.json(),
+      );
+    });
+
+    it('refuses an anonymous caller', async () => {
+      const { record } = await storeTestVideo(app);
+
+      expect((await readStatus(record.id, null)).statusCode).toBe(401);
+    });
+
+    it.each([UNKNOWN_ID, 'not-a-uuid'])('reports %s as missing', async (id) => {
+      const response = await readStatus(id, TEST_INGESTION_TOKEN);
+
+      expect(response.statusCode).toBe(404);
+    });
+
+    it('leaves the full record to administrators', async () => {
+      const { record } = await storeTestVideo(app);
+      const response = await app.inject({
+        method: 'GET',
+        url: API_ROUTES.mediaById(record.id),
+        headers: { authorization: `Bearer ${TEST_INGESTION_TOKEN}` },
+      });
+
+      expect(response.statusCode).toBe(401);
     });
   });
 });
