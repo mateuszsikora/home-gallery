@@ -852,6 +852,13 @@ export const convertVideo = async (
   return removingOutputOnFailure(outputPath, async () => {
     let result = await encode(audioTrack);
 
+    // The probe sees only the size the video starts with. ffmpeg drops frames
+    // that outgrow the limit later on and still reports success, which would
+    // store the video without them.
+    if (result.stderr.includes('exceeds specified max pixel count')) {
+      throw new VideoFrameTooLargeError();
+    }
+
     // ffmpeg does not say whether it gave up over the picture or the sound, and
     // damaged sound is no reason to refuse a good picture.
     if (audioTrack !== undefined && isUndecodable(result)) {

@@ -545,16 +545,18 @@ describe('video converter', { timeout: 60_000 }, () => {
       expect(streams).toMatchObject([{ codec_name: 'h264' }]);
     });
 
-    it('does not decode frames that outgrow the limit', async () => {
-      const { path, result } = await convert('growing.mp4');
-      expect(result).toMatchObject({ width: 640, height: 360 });
+    it('refuses a video whose frames outgrow the limit', async () => {
+      const output = nextOutput();
 
-      // The large frames would otherwise be in there, scaled down.
-      const { stdout } = await execute('ffprobe', [
-        ...['-v', 'error', '-count_packets', '-select_streams', 'v'],
-        ...['-show_entries', 'stream=nb_read_packets', '-of', 'csv=p=0', path],
-      ]);
-      expect(Number(stdout.trim().replace(',', ''))).toBe(5);
+      // Nothing in the index gives it away.
+      expect(await probeVideo(clip('growing.mp4'))).toMatchObject({
+        width: 640,
+        height: 360,
+      });
+      await expect(convertVideo(clip('growing.mp4'), output)).rejects.toThrow(
+        VideoFrameTooLargeError,
+      );
+      expect(existsSync(output)).toBe(false);
     });
 
     it('names ffmpeg when it is killed', async () => {

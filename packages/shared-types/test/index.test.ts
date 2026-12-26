@@ -102,9 +102,17 @@ describe('media contracts', () => {
     }
   });
 
+  it('reads a photo from a server that predates the status', () => {
+    const { status, ...legacyRecord } = mediaRecord;
+
+    expect(mediaRecordSchema.parse(legacyRecord)).toEqual({
+      ...legacyRecord,
+      status,
+    });
+  });
+
   it('rejects a state that contradicts the rest of the record', () => {
     for (const contradiction of [
-      { status: undefined },
       { status: 'processing' },
       { failureCode: 'timeout' },
       { durationMs: 1_000 },

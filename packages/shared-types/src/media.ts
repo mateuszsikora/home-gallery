@@ -93,7 +93,11 @@ export const mediaRecordSchema = z
     originalFilename: filenameSchema,
     mediaType: mediaTypeSchema,
     mimeType: normalizedMediaMimeTypeSchema,
-    status: mediaStatusSchema,
+    /**
+     * Absent from a server that predates videos, which a page that stayed open
+     * or the bot can meet after a rollback. Everything it stores is ready.
+     */
+    status: mediaStatusSchema.default('ready'),
     /** Present only when `status` is `failed`. */
     failureCode: mediaFailureCodeSchema.optional(),
     uploadedAt: isoTimestampSchema,
