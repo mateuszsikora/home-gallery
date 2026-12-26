@@ -264,6 +264,7 @@ export const registerMediaUploadRoute = (app: FastifyInstance): void => {
             originalFilename: parsed.metadata.originalFilename,
             mediaType: 'image',
             mimeType: 'image/webp',
+            status: 'ready',
             source: parsed.metadata.source,
             ...(parsed.metadata.sourceId === undefined
               ? {}

@@ -39,6 +39,7 @@ const mediaRecord = (
   originalFilename,
   mediaType: 'image',
   mimeType: 'image/webp',
+  status: 'ready',
   uploadedAt: `2026-07-31T10:1${sortOrder}:30.000Z`,
   source: sortOrder === 0 ? 'telegram' : 'admin',
   ...(sortOrder === 0

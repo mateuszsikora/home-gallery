@@ -127,7 +127,11 @@ For public exposure, use the supported TLS profile in [docs/DEPLOYMENT.md](docs/
 
 ## Local development
 
-Requires the Node.js version pinned in [`.nvmrc`](.nvmrc), or a newer release of the same major version, and the bundled npm. From a clean checkout:
+Requires the Node.js version pinned in [`.nvmrc`](.nvmrc), or a newer release of the same major version, and the bundled npm.
+
+The server converts videos with ffmpeg, so running it or its tests from source also needs `ffmpeg` and `ffprobe` on the path; the container image brings its own. Debian and Ubuntu's `ffmpeg` package has everything. Homebrew's lacks the `zscale` filter that HDR videos need, so on macOS the test for it is skipped and such videos fail to convert unless `ffmpeg-full` comes first on the path.
+
+From a clean checkout:
 
 ```bash
 npm ci

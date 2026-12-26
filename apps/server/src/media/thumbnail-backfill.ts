@@ -147,7 +147,14 @@ export const startThumbnailBackfill = (
       });
 
       for (const record of page.items) {
-        targets.push({ id: record.id, storedFilename: record.storedFilename });
+        // Sharp cannot read a video, and enough of them in a row would end the
+        // pass for the photographs behind them.
+        if (record.mediaType === 'image') {
+          targets.push({
+            id: record.id,
+            storedFilename: record.storedFilename,
+          });
+        }
       }
 
       cursor = page.nextCursor ?? undefined;

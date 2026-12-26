@@ -20,6 +20,7 @@ const MEDIA_RECORD: MediaRecord = {
   originalFilename: 'telegram-photo-42.jpg',
   mediaType: 'image',
   mimeType: 'image/webp',
+  status: 'ready',
   uploadedAt: '2026-07-31T10:15:30.000Z',
   source: 'telegram',
   sourceId: '123',

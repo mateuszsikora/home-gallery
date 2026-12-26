@@ -4,9 +4,11 @@ import {
   DEFAULT_MEDIA_LIST_LIMIT,
   MAX_MEDIA_LIST_LIMIT,
   mediaRecordSchema,
+  type MediaFailureCode,
   type MediaId,
   type MediaListResponse,
   type MediaRecord,
+  type MediaStatus,
   type MediaType,
   type NormalizedMediaMimeType,
   type UploadSource,
@@ -28,6 +30,8 @@ export interface CreateMediaInput {
   originalFilename: string;
   mediaType: MediaType;
   mimeType: NormalizedMediaMimeType;
+  /** `processing` for a video that still has to be converted. */
+  status: MediaStatus;
   uploadedAt?: string;
   source: UploadSource;
   sourceId?: string;
@@ -37,6 +41,15 @@ export interface CreateMediaInput {
   sortOrder?: number;
   width: number;
   height: number;
+  /** Videos only. */
+  durationMs?: number;
+}
+
+/** What a finished conversion measured on the file it wrote. */
+export interface ConvertedMedia {
+  width: number;
+  height: number;
+  durationMs: number;
 }
 
 /** An absent or explicitly undefined field means "leave this value unchanged". */
@@ -59,10 +72,25 @@ export interface MediaRepository {
   findById(id: MediaId): MediaRecord | undefined;
   findByStoredFilename(storedFilename: string): MediaRecord | undefined;
   list(options?: ListMediaOptions): MediaListResponse;
+  /** Media a gallery may show: enabled, and converted if it is a video. */
   listEnabled(): MediaRecord[];
+  /** Media waiting for conversion, oldest upload first. */
+  listProcessing(): MediaRecord[];
   update(id: MediaId, update: MediaUpdate): MediaRecord | undefined;
   delete(id: MediaId): boolean;
+  /** Media in every state, because each one occupies the library. */
   count(): number;
+  /**
+   * Counts a conversion attempt before it starts and returns the new total, or
+   * `undefined` when the record is no longer waiting for conversion.
+   */
+  countConversionAttempt(id: MediaId): number | undefined;
+  /** Gives back an attempt the server itself cut short. */
+  returnConversionAttempt(id: MediaId): void;
+  /** Publishes a processing record. `undefined` when it no longer is one. */
+  markReady(id: MediaId, converted: ConvertedMedia): MediaRecord | undefined;
+  /** Fails a processing record. `undefined` when it no longer is one. */
+  markFailed(id: MediaId, code: MediaFailureCode): MediaRecord | undefined;
 }
 
 interface MediaRow {
@@ -79,6 +107,9 @@ interface MediaRow {
   sort_order: number;
   width: number;
   height: number;
+  status: string;
+  failure_code: string | null;
+  duration_ms: number | null;
 }
 
 /** Minimal projection used while rewriting playlist positions. */
@@ -89,7 +120,8 @@ interface OrderRow {
 
 const SELECT_COLUMNS = `
   id, stored_filename, original_filename, media_type, mime_type, uploaded_at,
-  source, source_id, author_name, enabled, sort_order, width, height
+  source, source_id, author_name, enabled, sort_order, width, height, status,
+  failure_code, duration_ms
 `;
 
 /**
@@ -103,6 +135,8 @@ const toRecord = (row: MediaRow): MediaRecord =>
     originalFilename: row.original_filename,
     mediaType: row.media_type,
     mimeType: row.mime_type,
+    status: row.status,
+    ...(row.failure_code === null ? {} : { failureCode: row.failure_code }),
     uploadedAt: row.uploaded_at,
     source: row.source,
     ...(row.source_id === null ? {} : { sourceId: row.source_id }),
@@ -111,6 +145,7 @@ const toRecord = (row: MediaRow): MediaRecord =>
     sortOrder: row.sort_order,
     width: row.width,
     height: row.height,
+    ...(row.duration_ms === null ? {} : { durationMs: row.duration_ms }),
   });
 
 interface CursorPosition {
@@ -159,10 +194,12 @@ export const createMediaRepository = (
   const insertStatement = database.prepare(`
     INSERT INTO media (
       id, stored_filename, original_filename, media_type, mime_type, uploaded_at,
-      source, source_id, author_name, enabled, sort_order, width, height
+      source, source_id, author_name, enabled, sort_order, width, height,
+      status, duration_ms
     ) VALUES (
       @id, @storedFilename, @originalFilename, @mediaType, @mimeType, @uploadedAt,
-      @source, @sourceId, @authorName, @enabled, @sortOrder, @width, @height
+      @source, @sourceId, @authorName, @enabled, @sortOrder, @width, @height,
+      @status, @durationMs
     )
   `);
   const selectByIdStatement = database.prepare(
@@ -180,7 +217,33 @@ export const createMediaRepository = (
      ORDER BY sort_order, id LIMIT ?`,
   );
   const selectEnabledStatement = database.prepare(
-    `SELECT ${SELECT_COLUMNS} FROM media WHERE enabled = 1 ORDER BY sort_order, id`,
+    `SELECT ${SELECT_COLUMNS} FROM media WHERE enabled = 1 AND status = 'ready'
+     ORDER BY sort_order, id`,
+  );
+  // Two uploads can share a millisecond; the row ID then keeps their order.
+  const selectProcessingStatement = database.prepare(
+    `SELECT ${SELECT_COLUMNS} FROM media WHERE status = 'processing'
+     ORDER BY uploaded_at, rowid`,
+  );
+  const countAttemptStatement = database.prepare(
+    `UPDATE media SET conversion_attempts = conversion_attempts + 1
+     WHERE id = ? AND status = 'processing'
+     RETURNING conversion_attempts AS attempts`,
+  );
+  const returnAttemptStatement = database.prepare(
+    `UPDATE media SET conversion_attempts = conversion_attempts - 1
+     WHERE id = ? AND status = 'processing' AND conversion_attempts > 0`,
+  );
+  const markReadyStatement = database.prepare(
+    `UPDATE media SET status = 'ready', width = @width, height = @height,
+       duration_ms = @durationMs
+     WHERE id = @id AND status = 'processing'
+     RETURNING ${SELECT_COLUMNS}`,
+  );
+  const markFailedStatement = database.prepare(
+    `UPDATE media SET status = 'failed', failure_code = @code
+     WHERE id = @id AND status = 'processing'
+     RETURNING ${SELECT_COLUMNS}`,
   );
   const selectOrderStatement = database.prepare(
     'SELECT id, sort_order FROM media ORDER BY sort_order, id',
@@ -199,10 +262,11 @@ export const createMediaRepository = (
     'SELECT COUNT(*) AS total FROM media',
   );
 
-  const findById = (id: MediaId): MediaRecord | undefined => {
-    const row = selectByIdStatement.get(id) as MediaRow | undefined;
-    return row === undefined ? undefined : toRecord(row);
-  };
+  const toOptionalRecord = (row: unknown): MediaRecord | undefined =>
+    row === undefined ? undefined : toRecord(row as MediaRow);
+
+  const findById = (id: MediaId): MediaRecord | undefined =>
+    toOptionalRecord(selectByIdStatement.get(id));
 
   const insert = database.transaction(
     (input: CreateMediaInput): MediaRecord => {
@@ -214,6 +278,7 @@ export const createMediaRepository = (
         originalFilename: input.originalFilename,
         mediaType: input.mediaType,
         mimeType: input.mimeType,
+        status: input.status,
         uploadedAt: input.uploadedAt ?? new Date().toISOString(),
         source: input.source,
         ...(input.sourceId === undefined ? {} : { sourceId: input.sourceId }),
@@ -224,6 +289,9 @@ export const createMediaRepository = (
         sortOrder: input.sortOrder ?? next,
         width: input.width,
         height: input.height,
+        ...(input.durationMs === undefined
+          ? {}
+          : { durationMs: input.durationMs }),
       });
 
       insertStatement.run({
@@ -240,6 +308,8 @@ export const createMediaRepository = (
         sortOrder: record.sortOrder,
         width: record.width,
         height: record.height,
+        status: record.status,
+        durationMs: record.durationMs ?? null,
       });
 
       return record;
@@ -314,11 +384,8 @@ export const createMediaRepository = (
 
     findById,
 
-    findByStoredFilename: (storedFilename) => {
-      const row = selectByFilenameStatement.get(storedFilename) as
-        MediaRow | undefined;
-      return row === undefined ? undefined : toRecord(row);
-    },
+    findByStoredFilename: (storedFilename) =>
+      toOptionalRecord(selectByFilenameStatement.get(storedFilename)),
 
     list: (options = {}) => {
       const limit = normalizeLimit(options.limit);
@@ -348,10 +415,29 @@ export const createMediaRepository = (
     listEnabled: () =>
       (selectEnabledStatement.all() as MediaRow[]).map(toRecord),
 
+    listProcessing: () =>
+      (selectProcessingStatement.all() as MediaRow[]).map(toRecord),
+
     update: (id, update) => applyUpdate(id, update),
 
     delete: (id) => removeRecord(id),
 
     count: () => (countStatement.get() as { total: number }).total,
+
+    countConversionAttempt: (id) =>
+      (countAttemptStatement.get(id) as { attempts: number } | undefined)
+        ?.attempts,
+
+    returnConversionAttempt: (id) => {
+      returnAttemptStatement.run(id);
+    },
+
+    markReady: (id, { width, height, durationMs }) =>
+      toOptionalRecord(
+        markReadyStatement.get({ id, width, height, durationMs }),
+      ),
+
+    markFailed: (id, code) =>
+      toOptionalRecord(markFailedStatement.get({ id, code })),
   };
 };

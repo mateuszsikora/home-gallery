@@ -191,6 +191,7 @@ describe('POST /api/media', () => {
       originalFilename: 'family-photo.png',
       mediaType: 'image',
       mimeType: 'image/webp',
+      status: 'ready',
       source: 'telegram',
       sourceId: '123456',
       authorName: 'Gallery contributor',

@@ -120,6 +120,7 @@ export const storeTestMedia = async (
   const record = app.mediaRepository.create({
     mediaType: 'image',
     mimeType: 'image/webp',
+    status: 'ready',
     source: 'telegram',
     originalFilename: 'photo.jpg',
     width: 1920,
@@ -130,6 +131,21 @@ export const storeTestMedia = async (
   });
 
   return { record, bytes };
+};
+
+/** Adds a converted video. Its bytes are as unreadable to Sharp as real ones. */
+export const storeTestVideo = (
+  app: FastifyInstance,
+): Promise<StoredTestMedia> => {
+  const id = randomUUID();
+
+  return storeTestMedia(app, {
+    id,
+    storedFilename: `${id}.mp4`,
+    mediaType: 'video',
+    mimeType: 'video/mp4',
+    durationMs: 2_000,
+  });
 };
 
 /**
@@ -161,6 +177,7 @@ export const storeTestImage = async (
   const record = app.mediaRepository.create({
     mediaType: 'image',
     mimeType: 'image/webp',
+    status: 'ready',
     source: 'telegram',
     originalFilename: 'photo.jpg',
     width: 1_200,

@@ -8,7 +8,7 @@ Media is delivered through a Telegram bot responsible for authenticating users a
 
 ## 2. Project goals
 
-The goal is to build a lightweight, self-hosted media gallery that allows authorized users to contribute photos, and later videos, through Telegram.
+The goal is to build a lightweight, self-hosted media gallery that allows authorized users to contribute photos and videos through Telegram.
 
 The system must:
 
@@ -65,13 +65,13 @@ Home Gallery
 
 ### 6.1 Media upload
 
-The Telegram bot uploads media to Home Gallery. The MVP supports JPEG, PNG, WebP, HEIC, and HEIF.
+The Telegram bot uploads media to Home Gallery. It supports JPEG, PNG, WebP, HEIC, and HEIF images, and MP4 and QuickTime videos.
 
-The server must validate file type, file size, and file integrity. Uploaded images must be normalized into a common browser-compatible internal format such as WebP or JPEG. Orientation must be preserved using EXIF metadata.
+The server must validate file type, file size, and file integrity. Uploaded images must be normalized into a common browser-compatible internal format such as WebP or JPEG. Orientation must be preserved using EXIF metadata. Uploaded videos must be converted into MP4 with H.264 video and AAC audio, upright, at most 1080p, and without the metadata of the recording.
 
 ### 6.2 Media storage
 
-Each media item contains a unique ID, filename, media type, upload timestamp, author, enabled state, width, and height. Metadata is stored in a database and files are stored on local storage.
+Each media item contains a unique ID, filename, media type, upload timestamp, author, enabled state, width, and height. A video also has a conversion status and a duration. Metadata is stored in a database and files are stored on local storage.
 
 ### 6.3 Gallery
 
@@ -89,7 +89,11 @@ Potential future transitions include Ken Burns, zoom, slide, and dissolve.
 
 ### 6.5 Video support
 
-The architecture must leave room for videos, but video playback is not required for the MVP.
+The gallery plays videos next to photos. A video must be an MP4 or QuickTime file with H.264, HEVC, or MPEG-4 video, last at most 10 minutes, and measure at most 4096 pixels on either side.
+
+The server converts each video in the background, so an upload does not wait for the conversion and the server stays responsive meanwhile. A video appears in the gallery once its conversion has succeeded. The conversion keeps the full length and the sound, so that settings for both can also affect videos already stored. How long it takes depends on the host and is not limited, unless it stops making progress.
+
+Video support is delivered in steps; the [implementation plan](IMPLEMENTATION_PLAN.md) lists them.
 
 ## 7. REST API
 
@@ -139,7 +143,6 @@ The first release supports receiving photos from Telegram, local media storage, 
 
 ## 12. Future enhancements
 
-- video playback;
 - albums, tags, and favorites;
 - scheduled and multiple playlists;
 - multiple displays;

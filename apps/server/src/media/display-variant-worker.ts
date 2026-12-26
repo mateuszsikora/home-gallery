@@ -28,13 +28,17 @@ export const startDisplayVariantWorker = ({
 }): DisplayVariantWorker => {
   // Snapshot before any awaits: concurrent reorders cannot skip records.
   const queue = new Map<string, MediaRecord>();
+  // Sharp cannot read a video, and ten failures in a row end the whole pass.
+  const add = (record: MediaRecord): void => {
+    if (record.mediaType === 'image') queue.set(record.id, record);
+  };
   let cursor: string | undefined;
   do {
     const page = mediaRepository.list({
       limit: 100,
       ...(cursor === undefined ? {} : { cursor }),
     });
-    for (const record of page.items) queue.set(record.id, record);
+    for (const record of page.items) add(record);
     cursor = page.nextCursor ?? undefined;
   } while (cursor !== undefined);
 
@@ -108,7 +112,7 @@ export const startDisplayVariantWorker = ({
     },
     enqueue: (record) => {
       if (stopped) return;
-      queue.set(record.id, record);
+      add(record);
       kick();
     },
     stop: async () => {

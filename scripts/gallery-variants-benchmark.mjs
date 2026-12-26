@@ -64,6 +64,7 @@ try {
       originalFilename: 'benchmark.jpg',
       mediaType: 'image',
       mimeType: 'image/webp',
+      status: 'ready',
       source: 'api',
       width,
       height,

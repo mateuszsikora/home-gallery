@@ -142,6 +142,7 @@ A successful upload returns `201 Created` with an administrative media record:
   "originalFilename": "summer.jpg",
   "mediaType": "image",
   "mimeType": "image/webp",
+  "status": "ready",
   "uploadedAt": "2026-07-31T10:15:30.000Z",
   "source": "telegram",
   "sourceId": "123456",

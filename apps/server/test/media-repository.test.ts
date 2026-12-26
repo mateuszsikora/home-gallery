@@ -18,11 +18,25 @@ const uploadInput = (
   originalFilename: `photo-${index}.jpg`,
   mediaType: 'image',
   mimeType: 'image/webp',
+  status: 'ready',
   source: 'telegram',
   width: 1920,
   height: 1080,
   ...overrides,
 });
+
+const videoInput = (
+  index: number,
+  overrides: Partial<CreateMediaInput> = {},
+): CreateMediaInput =>
+  uploadInput(index, {
+    storedFilename: `video-${index}.mp4`,
+    originalFilename: `video-${index}.mov`,
+    mediaType: 'video',
+    mimeType: 'video/mp4',
+    status: 'processing',
+    ...overrides,
+  });
 
 describe('media repository', () => {
   let database: DatabaseConnection;
@@ -248,5 +262,94 @@ describe('media repository', () => {
     expect(repository.delete(record.id)).toBe(true);
     expect(repository.delete(record.id)).toBe(false);
     expect(repository.findById(record.id)).toBeUndefined();
+  });
+
+  describe('videos', () => {
+    const converted = { width: 1_280, height: 720, durationMs: 14_200 };
+
+    it('plays only what is ready and lists everything', () => {
+      const photo = repository.create(uploadInput(1));
+      const processing = repository.create(videoInput(2));
+      const failed = repository.create(videoInput(3));
+      const ready = repository.create(
+        videoInput(4, { status: 'ready', durationMs: 1_000 }),
+      );
+      repository.markFailed(failed.id, 'timeout');
+
+      const ids = (items: { id: string }[]) => items.map(({ id }) => id);
+      expect(ids(repository.listEnabled())).toEqual([photo.id, ready.id]);
+      expect(ids(repository.list().items)).toEqual([
+        photo.id,
+        processing.id,
+        failed.id,
+        ready.id,
+      ]);
+      expect(repository.findById(processing.id)).toEqual(processing);
+      expect(repository.findById(ready.id)).toEqual(ready);
+      expect(repository.count()).toBe(4);
+    });
+
+    it('lists videos to convert in upload order', () => {
+      const uploadedAt = '2026-01-01T00:00:00.000Z';
+      const second = repository.create(videoInput(1, { uploadedAt }));
+      const third = repository.create(videoInput(2, { uploadedAt }));
+      const first = repository.create(
+        videoInput(3, { uploadedAt: '2025-12-31T00:00:00.000Z' }),
+      );
+      repository.create(uploadInput(4));
+      // Reordering the playlist has no bearing on the queue.
+      repository.update(third.id, { sortOrder: 0 });
+
+      expect(repository.listProcessing().map(({ id }) => id)).toEqual([
+        first.id,
+        second.id,
+        third.id,
+      ]);
+    });
+
+    it('counts attempts and takes them back', () => {
+      const { id } = repository.create(videoInput(1));
+
+      expect(repository.countConversionAttempt(id)).toBe(1);
+      expect(repository.countConversionAttempt(id)).toBe(2);
+      repository.returnConversionAttempt(id);
+      expect(repository.countConversionAttempt(id)).toBe(2);
+
+      for (let index = 0; index < 5; index += 1) {
+        repository.returnConversionAttempt(id);
+      }
+      expect(repository.countConversionAttempt(id)).toBe(1);
+      expect(repository.findById(id)).not.toHaveProperty('conversionAttempts');
+    });
+
+    it('records how a conversion ended', () => {
+      const first = repository.create(videoInput(1));
+      const second = repository.create(videoInput(2));
+
+      expect(repository.markReady(first.id, converted)).toEqual({
+        ...first,
+        ...converted,
+        status: 'ready',
+      });
+      expect(repository.markFailed(second.id, 'unreadable')).toEqual({
+        ...second,
+        status: 'failed',
+        failureCode: 'unreadable',
+      });
+      expect(repository.listProcessing()).toEqual([]);
+    });
+
+    it('changes nothing that is not being converted', () => {
+      const photo = repository.create(uploadInput(1));
+      const deleted = repository.create(videoInput(2));
+      repository.delete(deleted.id);
+
+      for (const { id } of [photo, deleted]) {
+        expect(repository.countConversionAttempt(id)).toBeUndefined();
+        expect(repository.markReady(id, converted)).toBeUndefined();
+        expect(repository.markFailed(id, 'internal')).toBeUndefined();
+      }
+      expect(repository.findById(photo.id)).toEqual(photo);
+    });
   });
 });

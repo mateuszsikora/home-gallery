@@ -22,6 +22,8 @@ One issue per pull request. Repository chores — documentation, CI configuratio
 
 The project builds on the Node.js version pinned in [`.nvmrc`](.nvmrc) or a newer release of the same major version. CI reads that file, the `Dockerfile` base images pin the same version, and `engines` in `package.json` and `package-lock.json` sets it as the floor. A Node.js bump changes all four files together, including a Dependabot pull request that only touches the `Dockerfile`; CI fails until they agree.
 
+The server converts videos with ffmpeg, so running it or its tests from source also needs `ffmpeg` and `ffprobe` on the path; the container image brings its own. Debian and Ubuntu's `ffmpeg` package has everything. Homebrew's lacks the `zscale` filter that HDR videos need, so on macOS the test for it is skipped and such videos fail to convert unless `ffmpeg-full` comes first on the path.
+
 Typechecking and builds use TypeScript 7 through the `@typescript/native` npm alias, which supplies `tsc`. ESLint still needs the TypeScript 6 compiler API, so the `typescript` dependency aliases `@typescript/typescript6`, which supplies `tsc6` without conflicting with `tsc`. This follows [Microsoft's side-by-side configuration](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/#running-side-by-side-with-typescript-6-0). Keep both aliases when updating the compiler until the lint tooling supports the new API.
 
 Before opening a pull request:

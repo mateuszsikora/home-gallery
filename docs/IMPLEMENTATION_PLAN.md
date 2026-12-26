@@ -32,6 +32,7 @@ The intended stack is:
 - SQLite for metadata and configuration;
 - local persistent storage for normalized media;
 - Sharp/libvips for image verification, EXIF-aware rotation, and WebP normalization;
+- ffmpeg, run as a child process, for video verification and conversion to MP4;
 - React and Vite for the gallery and administration applications;
 - Telegraf for Telegram Bot API integration;
 - Node's test runner or Vitest for automated tests;
@@ -67,6 +68,7 @@ Each media record contains:
 - UUID;
 - internal filename and sanitized original filename;
 - media type and normalized MIME type;
+- status, which is always ready for an image, and for a video its duration and the reason a conversion failed;
 - upload timestamp and author/source identity;
 - enabled state and explicit sort order;
 - width and height.
@@ -98,6 +100,14 @@ Initial gallery settings are slide duration, fade duration, sequential or shuffl
 8. [#8 — Implement the allowlisted Telegram ingestion bot](https://github.com/mateuszsikora/home-gallery/issues/8).
 9. [#9 — Add production Docker Compose deployment](https://github.com/mateuszsikora/home-gallery/issues/9).
 10. [#10 — Harden and validate the integrated MVP](https://github.com/mateuszsikora/home-gallery/issues/10).
+
+### Phase E — Video
+
+11. [#128 — Add the video data model and an ffmpeg converter to the server](https://github.com/mateuszsikora/home-gallery/issues/128).
+12. [#129 — Accept, convert, and serve videos in the server](https://github.com/mateuszsikora/home-gallery/issues/129).
+13. [#130 — Play videos in the gallery with configurable sound and length](https://github.com/mateuszsikora/home-gallery/issues/130).
+14. [#131 — Manage videos and the upload size limit in the administration app](https://github.com/mateuszsikora/home-gallery/issues/131).
+15. [#132 — Ingest Telegram videos and report the conversion result](https://github.com/mateuszsikora/home-gallery/issues/132).
 
 The matching GitHub issues are the source of truth for execution state. This document describes architecture and order; it must not be used to infer that an issue is complete.
 
@@ -135,6 +145,7 @@ Every implementation pull request must pass the checks available at that stage. 
 High-risk behavior requires focused tests:
 
 - upload type, size, integrity, and image-orientation handling;
+- refusal of hostile video files, and conversions that stall or are cancelled;
 - authorization on all mutation and administration endpoints;
 - atomic media/database deletion and upload failure recovery;
 - Telegram contributor approval and deletion only after confirmed server success;
@@ -143,9 +154,10 @@ High-risk behavior requires focused tests:
 
 ## 8. Explicit non-goals for the MVP
 
-- video playback or transcoding;
 - albums, tags, favorites, and multiple playlists;
 - real-time WebSocket or SSE updates;
 - multiple roles or a user account system;
 - cloud object storage;
 - advanced slideshow transitions beyond fade.
+
+Video was a non-goal of the MVP as well and has since moved into scope as Phase E.
