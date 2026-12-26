@@ -365,6 +365,13 @@ describe('video converter', { timeout: 60_000 }, () => {
       });
     });
 
+    it('accepts AAC sound of a kind its decoder may not implement', async () => {
+      expect(await probeVideo(clip('extended-aac.mp4'))).toMatchObject({
+        width: 640,
+        height: 360,
+      });
+    });
+
     it('takes the duration from ffmpeg and not from metadata', async () => {
       expect(await probeVideo(clip('forged-duration.mov'))).toMatchObject({
         durationMs: 1_000,
@@ -504,9 +511,25 @@ describe('video converter', { timeout: 60_000 }, () => {
     });
 
     it('keeps the picture when AAC sound cannot be opened', async () => {
-      // Newer versions of ffmpeg do open it, so the sound is left out of this.
-      const { streams } = await convert('extended-aac.mp4');
-      expect(streams[0]?.codec_name).toBe('h264');
+      // Whether a real file does this depends on the version of ffmpeg, so
+      // these fail the way version 5 does on one with xHE-AAC.
+      const ffprobePath = await program(
+        'ffprobe-without-sound',
+        `case "$*" in *pipe:0) exec ffprobe "$@";; esac; exit 1`,
+      );
+      const ffmpegPath = await program(
+        'ffmpeg-without-sound',
+        `case "$*" in *-frames:a*) exit 1;; esac; exec ffmpeg "$@"`,
+      );
+      const output = nextOutput();
+
+      await convertVideo(clip('plain.mp4'), output, {
+        ffmpegPath,
+        ffprobePath,
+      });
+      expect(await describeOutput(output)).toMatchObject([
+        { codec_name: 'h264' },
+      ]);
     });
 
     it('does not decode frames that outgrow the limit', async () => {

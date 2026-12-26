@@ -832,6 +832,9 @@ export const convertVideo = async (
         ...['-c:v', 'libx264', '-profile:v', 'high', '-preset', 'veryfast'],
         ...['-crf', '23', '-maxrate', '6M', '-bufsize', '12M'],
         ...threads,
+        // Damaged sound can decode to values that are not numbers, over which
+        // the encoder would abandon the video too. Integers have no such values.
+        ...['-af', 'aformat=sample_fmts=s16'],
         ...['-c:a', 'aac', '-b:a', '160k', '-ac', '2', '-ar', '48000'],
         // The probe has checked the declared duration; this holds a file that
         // understates it to the same limit.
