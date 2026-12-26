@@ -18,6 +18,7 @@ import {
   createTestConfig,
   removeTemporaryDataDirectory,
   storeTestMedia,
+  storeTestVideo,
 } from './helpers.js';
 
 // Encoding 6-megapixel images can exceed the default 5 s timeout on a loaded machine.
@@ -233,6 +234,22 @@ describe('display variants', { timeout: 60_000 }, () => {
     worker.enqueue(await storePhoto());
     await worker.finished;
     expect(log).toHaveBeenCalledTimes(10);
+  });
+
+  it('is not stopped by videos, whether listed or enqueued', async () => {
+    for (let index = 0; index < 12; index++) await storeTestVideo(app);
+    const photo = await storePhoto();
+    const worker = startWorker();
+    await worker.finished;
+    expect(
+      await app.mediaStorage.exists(
+        displayVariantFilename(photo.storedFilename, 1280),
+      ),
+    ).toBe(true);
+    const log = vi.spyOn(app.log, 'warn');
+    worker.enqueue((await storeTestVideo(app)).record);
+    await worker.finished;
+    expect(log).not.toHaveBeenCalled();
   });
 
   it('deletes all variants with the parent and does not recreate them in flight', async () => {

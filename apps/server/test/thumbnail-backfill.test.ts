@@ -18,6 +18,7 @@ import {
   removeTemporaryDataDirectory,
   storeTestImage,
   storeTestMedia,
+  storeTestVideo,
 } from './helpers.js';
 
 describe('administration thumbnail backfill', () => {
@@ -110,6 +111,20 @@ describe('administration thumbnail backfill', () => {
       failed: 10,
       stopped: true,
     });
+  });
+
+  it('is not stopped by videos ahead of a photograph', async () => {
+    for (let index = 0; index < 12; index += 1) {
+      await storeTestVideo(app);
+    }
+    const { record } = await storeTestImage(app);
+
+    await expect(backfill().finished).resolves.toEqual({
+      created: 1,
+      failed: 0,
+      stopped: false,
+    });
+    await expect(readThumbnail(record.storedFilename)).resolves.toBeDefined();
   });
 
   it('keeps going when bad files are spread through a healthy library', async () => {

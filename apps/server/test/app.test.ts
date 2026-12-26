@@ -59,6 +59,7 @@ describe('server application', () => {
       originalFilename: 'kept.jpg',
       mediaType: 'image',
       mimeType: 'image/webp',
+      status: 'ready',
       source: 'telegram',
       width: 800,
       height: 600,

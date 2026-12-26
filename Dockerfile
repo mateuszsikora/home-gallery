@@ -52,6 +52,12 @@ RUN apt-get update \
 # defaults below start the server.
 FROM production-dependencies AS app
 
+# Converts uploaded videos. The distribution package receives security updates,
+# which a static build would not.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ffmpeg \
+  && rm -rf /var/lib/apt/lists/*
+
 ARG BUILD_VERSION=0.0.0
 ENV HOME_GALLERY_VERSION=${BUILD_VERSION}
 

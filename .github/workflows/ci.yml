@@ -80,6 +80,12 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      # The video converter's tests generate and convert their own clips.
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
       - name: Test
         run: npm test
 
