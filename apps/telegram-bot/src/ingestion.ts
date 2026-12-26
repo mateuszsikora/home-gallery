@@ -26,6 +26,7 @@ export interface TelegramDocument {
   fileId: string;
   fileName?: string;
   mimeType?: string;
+  fileSize?: number;
 }
 
 export interface TelegramMediaMessage {
@@ -56,7 +57,13 @@ export interface TelegramIngestionOptions {
 }
 
 export type TelegramIngestionResult =
-  'pending' | 'rejected' | 'unsupported' | 'uploaded' | 'failed';
+  'pending' | 'rejected' | 'unsupported' | 'too-large' | 'uploaded' | 'failed';
+
+/**
+ * The largest file the Bot API server lets a bot download. It applies to every
+ * bot that uses `api.telegram.org` and cannot be raised by configuration.
+ */
+export const TELEGRAM_BOT_API_MAX_DOWNLOAD_BYTES = 20 << 20;
 
 export class TelegramDownloadLimitError extends Error {
   constructor(maxDownloadBytes: number) {
@@ -69,6 +76,7 @@ interface SelectedMedia {
   fileId: string;
   fileName: string;
   mimeType: SupportedUploadMimeType;
+  fileSize?: number;
 }
 
 const MIME_TYPE_EXTENSIONS: Readonly<Record<SupportedUploadMimeType, string>> =
@@ -127,6 +135,7 @@ const selectMedia = (
       fileId: photo.fileId,
       fileName: `telegram-photo-${message.messageId}.jpg`,
       mimeType: 'image/jpeg',
+      ...(photo.fileSize === undefined ? {} : { fileSize: photo.fileSize }),
     };
   }
 
@@ -147,8 +156,20 @@ const selectMedia = (
       `telegram-document-${message.messageId}.${MIME_TYPE_EXTENSIONS[mimeType]}`,
     ),
     mimeType,
+    ...(message.document.fileSize === undefined
+      ? {}
+      : { fileSize: message.document.fileSize }),
   };
 };
+
+const megabytes = new Intl.NumberFormat('en', {
+  maximumSignificantDigits: 3,
+  // Rounding up would promise a size that is still refused.
+  roundingMode: 'trunc',
+});
+
+const formatMegabytes = (bytes: number): string =>
+  `${megabytes.format(bytes / (1 << 20))} MB`;
 
 const MAX_TELEGRAM_NAME_LENGTH = 128;
 const MAX_TELEGRAM_USERNAME_LENGTH = 64;
@@ -297,6 +318,10 @@ export const createTelegramIngestionHandler = (
   options: TelegramIngestionOptions,
 ): ((message: TelegramMediaMessage) => Promise<TelegramIngestionResult>) => {
   const fetchImplementation = options.fetch ?? globalThis.fetch;
+  const maxFileBytes = Math.min(
+    TELEGRAM_BOT_API_MAX_DOWNLOAD_BYTES,
+    options.maxDownloadBytes,
+  );
 
   return async (message) => {
     const logContext = {
@@ -360,6 +385,23 @@ export const createTelegramIngestionHandler = (
         'Send a JPEG, PNG, WebP, HEIC, or HEIF image to add it to the gallery.',
       );
       return 'unsupported';
+    }
+
+    // Telegram may omit the size; the download is then bounded while streaming.
+    if (
+      selectedMedia.fileSize !== undefined &&
+      selectedMedia.fileSize > maxFileBytes
+    ) {
+      options.logger.info(
+        { ...logContext, fileSize: selectedMedia.fileSize, maxFileBytes },
+        'Rejected Telegram media above the download limit',
+      );
+      await attemptReply(
+        options,
+        message,
+        `This file is too large. The gallery accepts images from Telegram up to ${formatMegabytes(maxFileBytes)}.`,
+      );
+      return 'too-large';
     }
 
     try {
