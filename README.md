@@ -28,6 +28,8 @@ Telegram contributor
 
 A contributor writes to the bot. Their first message creates a pending access request and gets a status reply — nothing is downloaded until you approve them in the administration app. Once approved, the photos they send are downloaded by the bot, uploaded to the API, normalized, and added to the playlist. The source message is deleted from the Telegram chat only after storage is confirmed; a failed upload stays in the chat and gets a status reply, so it can be retried.
 
+The bot also answers what it cannot add. An approved contributor who sends a video, video note, voice message, audio file, sticker, GIF, or plain text gets the list of accepted image types. An image above the download limit gets a reply that names the limit: 20 MB, which Telegram sets for every bot, or `HOME_GALLERY_TELEGRAM_MAX_DOWNLOAD_BYTES` when that is lower. In both cases nothing is downloaded and the message stays in the chat.
+
 ## Features
 
 **Gallery**

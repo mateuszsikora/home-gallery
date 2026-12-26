@@ -50,11 +50,25 @@ const PHOTO_MESSAGE: TelegramMediaMessage = {
     username: 'ada',
   },
   photo: [
-    { fileId: 'medium', width: 800, height: 600, fileSize: 50_000 },
-    { fileId: 'small', width: 320, height: 240, fileSize: 10_000 },
-    { fileId: 'large', width: 1600, height: 1200, fileSize: 200_000 },
+    { fileId: 'medium', width: 800, height: 600, fileSize: 500 },
+    { fileId: 'small', width: 320, height: 240, fileSize: 100 },
+    { fileId: 'large', width: 1600, height: 1200, fileSize: 1_000 },
   ],
 };
+
+const TELEGRAM_LIMIT_BYTES = 20_971_520;
+
+const jpegDocument = (fileSize?: number): TelegramMediaMessage => ({
+  chatId: PHOTO_MESSAGE.chatId,
+  messageId: PHOTO_MESSAGE.messageId,
+  from: PHOTO_MESSAGE.from,
+  document: {
+    fileId: 'jpeg-file',
+    fileName: 'holiday.jpg',
+    mimeType: 'image/jpeg',
+    ...(fileSize === undefined ? {} : { fileSize }),
+  },
+});
 
 interface LogEntry {
   level: 'error' | 'info' | 'warn';
@@ -62,7 +76,10 @@ interface LogEntry {
   message: string;
 }
 
-const createHarness = (status: TelegramContributorStatus = 'approved') => {
+const createHarness = (
+  status: TelegramContributorStatus = 'approved',
+  maxDownloadBytes = 1_024,
+) => {
   const calls: string[] = [];
   const logs: LogEntry[] = [];
   const uploadMedia = vi.fn(async (_input: UploadMediaInput) => {
@@ -101,7 +118,7 @@ const createHarness = (status: TelegramContributorStatus = 'approved') => {
     fetch: fetchMock as unknown as typeof globalThis.fetch,
     logger,
     requestTimeoutMs: 100,
-    maxDownloadBytes: 1_024,
+    maxDownloadBytes,
   });
 
   return {
@@ -256,6 +273,120 @@ describe('Telegram media ingestion', () => {
     expect(harness.uploadMedia).not.toHaveBeenCalled();
     expect(harness.deleteMessage).not.toHaveBeenCalled();
     expect(harness.reply).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    {
+      name: 'the Telegram limit when the configured one is higher',
+      maxDownloadBytes: 25 * 1024 * 1024,
+      fileSize: 21 * 1024 * 1024,
+      limit: '20 MB',
+    },
+    {
+      name: 'the Telegram limit by a single byte',
+      maxDownloadBytes: 25 * 1024 * 1024,
+      fileSize: TELEGRAM_LIMIT_BYTES + 1,
+      limit: '20 MB',
+    },
+    {
+      name: 'a lower configured limit',
+      maxDownloadBytes: 5 * 1024 * 1024,
+      fileSize: 6 * 1024 * 1024,
+      limit: '5 MB',
+    },
+    {
+      name: 'a fractional configured limit, which is not rounded up',
+      maxDownloadBytes: 1_999_999,
+      fileSize: 2_000_000,
+      limit: '1.9 MB',
+    },
+    {
+      name: 'the smallest configurable limit',
+      maxDownloadBytes: 1_024,
+      fileSize: 1_025,
+      limit: '0.000976 MB',
+    },
+  ])(
+    'refuses a document above $name',
+    async ({ maxDownloadBytes, fileSize, limit }) => {
+      const harness = createHarness('approved', maxDownloadBytes);
+
+      await expect(harness.handler(jpegDocument(fileSize))).resolves.toBe(
+        'too-large',
+      );
+
+      expect(harness.calls).toEqual(['register', 'reply']);
+      expect(harness.reply).toHaveBeenCalledExactlyOnceWith(
+        PHOTO_MESSAGE.chatId,
+        PHOTO_MESSAGE.messageId,
+        expect.stringMatching(
+          new RegExp(`too large.* ${limit.replace('.', '\\.')}\\.$`),
+        ),
+      );
+      expect(harness.logs).toContainEqual(
+        expect.objectContaining({
+          level: 'info',
+          message: 'Rejected Telegram media above the download limit',
+        }),
+      );
+    },
+  );
+
+  it('refuses an oversized photo', async () => {
+    const harness = createHarness();
+
+    await expect(
+      harness.handler({
+        ...PHOTO_MESSAGE,
+        photo: [{ fileId: 'huge', width: 10, height: 10, fileSize: 1_025 }],
+      }),
+    ).resolves.toBe('too-large');
+
+    expect(harness.calls).toEqual(['register', 'reply']);
+  });
+
+  it.each([
+    { name: 'exactly at the limit', fileSize: TELEGRAM_LIMIT_BYTES },
+    { name: 'of unknown size', fileSize: undefined },
+  ])('downloads a document $name', async ({ fileSize }) => {
+    const harness = createHarness('approved', 25 * 1024 * 1024);
+
+    await expect(harness.handler(jpegDocument(fileSize))).resolves.toBe(
+      'uploaded',
+    );
+
+    expect(harness.getFileLink).toHaveBeenCalledOnce();
+  });
+
+  it.each(['pending', 'rejected'] as const)(
+    'does not mention the size limit to a %s contributor',
+    async (status) => {
+      const harness = createHarness(status);
+
+      await expect(harness.handler(jpegDocument(1_025))).resolves.toBe(status);
+
+      expect(harness.calls).toEqual(['register', 'reply']);
+      expect(harness.reply).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.stringContaining('too large'),
+      );
+    },
+  );
+
+  it('reports an oversized unsupported document as unsupported', async () => {
+    const harness = createHarness();
+
+    await expect(
+      harness.handler({
+        ...jpegDocument(),
+        document: {
+          fileId: 'pdf-file',
+          mimeType: 'application/pdf',
+          fileSize: 1_025,
+        },
+      }),
+    ).resolves.toBe('unsupported');
   });
 
   it('retains the source message and reports a useful failure when upload fails', async () => {
