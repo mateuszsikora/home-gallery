@@ -105,22 +105,37 @@ export const createTelegramBot = (
         fileId: document.file_id,
         ...(document.file_name ? { fileName: document.file_name } : {}),
         ...(document.mime_type ? { mimeType: document.mime_type } : {}),
+        ...(document.file_size === undefined
+          ? {}
+          : { fileSize: document.file_size }),
       },
     };
 
     await ingestionHandler(incoming);
   });
 
-  // A text message carries no media, so it exists only to introduce a new
-  // contributor: the handler registers the access request and answers with its
-  // current state.
-  bot.on(message('text'), async (context) => {
-    await ingestionHandler({
-      chatId: context.chat.id,
-      messageId: context.message.message_id,
-      from: toSender(context.from),
-    });
-  });
+  // None of these carry media the gallery accepts, so they are passed on without
+  // any: the handler registers the access request and answers with its current
+  // state, or with the accepted image types once the contributor is approved.
+  // The kinds are listed one by one because a catch-all `message` handler would
+  // also answer service messages, such as a pinned message or a new chat member.
+  bot.on(
+    [
+      message('text'),
+      message('video'),
+      message('video_note'),
+      message('voice'),
+      message('audio'),
+      message('sticker'),
+    ],
+    async (context) => {
+      await ingestionHandler({
+        chatId: context.chat.id,
+        messageId: context.message.message_id,
+        from: toSender(context.from),
+      });
+    },
+  );
 
   bot.catch((error, context) => {
     logger.error(
