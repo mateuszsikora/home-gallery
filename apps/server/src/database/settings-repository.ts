@@ -16,6 +16,7 @@ interface SettingsRow {
   fade_duration_ms: number;
   playback_mode: string;
   image_fit: string;
+  show_author: number;
 }
 
 /** The settings row is seeded by a migration, so it is always present. */
@@ -30,7 +31,8 @@ export const createSettingsRepository = (
   database: DatabaseConnection,
 ): SettingsRepository => {
   const selectStatement = database.prepare(
-    `SELECT slide_duration_ms, fade_duration_ms, playback_mode, image_fit
+    `SELECT slide_duration_ms, fade_duration_ms, playback_mode, image_fit,
+            show_author
      FROM gallery_settings WHERE id = 1`,
   );
   const updateStatement = database.prepare(
@@ -38,7 +40,8 @@ export const createSettingsRepository = (
      SET slide_duration_ms = @slideDurationMs,
          fade_duration_ms = @fadeDurationMs,
          playback_mode = @playbackMode,
-         image_fit = @imageFit
+         image_fit = @imageFit,
+         show_author = @showAuthor
      WHERE id = 1`,
   );
 
@@ -54,6 +57,7 @@ export const createSettingsRepository = (
       fadeDurationMs: row.fade_duration_ms,
       playbackMode: row.playback_mode,
       imageFit: row.image_fit,
+      showAuthor: row.show_author === 1,
     });
   };
 
@@ -66,7 +70,7 @@ export const createSettingsRepository = (
       );
       const merged = gallerySettingsSchema.parse({ ...read(), ...changes });
 
-      updateStatement.run(merged);
+      updateStatement.run({ ...merged, showAuthor: merged.showAuthor ? 1 : 0 });
 
       return merged;
     },

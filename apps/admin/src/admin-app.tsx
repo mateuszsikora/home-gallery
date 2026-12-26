@@ -65,6 +65,7 @@ interface SettingsDraft {
   readonly fadeDurationSeconds: string;
   readonly imageFit: ImageFit;
   readonly playbackMode: PlaybackMode;
+  readonly showAuthor: boolean;
   readonly slideDurationSeconds: string;
 }
 
@@ -110,6 +111,7 @@ const toSettingsDraft = (settings: GallerySettings): SettingsDraft => ({
   fadeDurationSeconds: String(settings.fadeDurationMs / 1_000),
   imageFit: settings.imageFit,
   playbackMode: settings.playbackMode,
+  showAuthor: settings.showAuthor,
   slideDurationSeconds: String(settings.slideDurationMs / 1_000),
 });
 
@@ -800,6 +802,7 @@ export const AdminApp = ({
         fadeDurationMs,
         imageFit: settingsDraft.imageFit,
         playbackMode: settingsDraft.playbackMode,
+        showAuthor: settingsDraft.showAuthor,
         slideDurationMs,
       });
       setSettingsDraft(toSettingsDraft(updated));
@@ -1541,6 +1544,31 @@ export const AdminApp = ({
                     </span>
                   </label>
                 ))}
+              </fieldset>
+
+              <fieldset className="choice-group">
+                <legend>Contributor</legend>
+                <label className="choice">
+                  <input
+                    checked={settingsDraft.showAuthor}
+                    name="showAuthor"
+                    onChange={(event) => {
+                      const { checked } = event.currentTarget;
+                      setSettingsDraft((draft) =>
+                        draft === undefined
+                          ? draft
+                          : { ...draft, showAuthor: checked },
+                      );
+                    }}
+                    type="checkbox"
+                  />
+                  <span>
+                    <strong>Show who sent each photo</strong>
+                    <small>
+                      Name the contributor in a corner of the gallery.
+                    </small>
+                  </span>
+                </label>
               </fieldset>
 
               <button

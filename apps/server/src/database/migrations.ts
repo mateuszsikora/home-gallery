@@ -126,6 +126,20 @@ const MIGRATIONS: readonly Migration[] = [
       `);
     },
   },
+  {
+    version: 6,
+    name: 'add_gallery_settings_show_author',
+    apply: (database) => {
+      // Contributor names stay private on an existing gallery until an
+      // administrator opts in.
+      database.exec(`
+        ALTER TABLE gallery_settings
+          ADD COLUMN show_author INTEGER NOT NULL
+            DEFAULT ${DEFAULT_GALLERY_SETTINGS.showAuthor ? 1 : 0}
+            CHECK (show_author IN (0, 1));
+      `);
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS.reduce(

@@ -73,6 +73,7 @@ const settings: GallerySettings = {
   fadeDurationMs: 1_000,
   playbackMode: 'sequential',
   imageFit: 'blur',
+  showAuthor: false,
 };
 
 const authStatus = (
@@ -865,6 +866,9 @@ describe('AdminApp', () => {
     await user.click(screen.getByRole('radio', { name: /Shuffle/ }));
     await user.click(screen.getByRole('radio', { name: /Plain black bars/ }));
     await user.click(
+      screen.getByRole('checkbox', { name: /Show who sent each photo/ }),
+    );
+    await user.click(
       screen.getByRole('button', { name: 'Save playback settings' }),
     );
 
@@ -874,6 +878,7 @@ describe('AdminApp', () => {
         fadeDurationMs: 2_000,
         playbackMode: 'shuffle',
         imageFit: 'contain',
+        showAuthor: true,
       });
     });
     expect(

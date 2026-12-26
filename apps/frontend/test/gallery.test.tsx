@@ -85,6 +85,7 @@ const createPlaylist = (
     fadeDurationMs: 800,
     playbackMode: 'sequential',
     imageFit: 'contain',
+    showAuthor: false,
     ...overrides,
   },
 });
@@ -268,6 +269,33 @@ describe('Gallery', () => {
       `http://gallery.test/media/${ids.first}`,
     );
     expect(renderedImages()).toHaveLength(1);
+  });
+
+  it('names the contributor only while the setting is on', async () => {
+    vi.useFakeTimers();
+    const withAuthor = (showAuthor: boolean): PlaylistResponse => {
+      const playlist = createPlaylist([ids.first], { showAuthor });
+      return {
+        ...playlist,
+        items: playlist.items.map((item) => ({ ...item, authorName: 'Ada' })),
+      };
+    };
+    const getPlaylist = vi.fn().mockResolvedValue(withAuthor(true));
+
+    const { unmount } = render(
+      <Gallery apiBaseUrl="http://gallery.test" client={{ getPlaylist }} />,
+    );
+    await flushPromises();
+    expect(screen.getByText('Ada')).toHaveClass('gallery__author');
+    unmount();
+
+    getPlaylist.mockResolvedValue(withAuthor(false));
+    render(
+      <Gallery apiBaseUrl="http://gallery.test" client={{ getPlaylist }} />,
+    );
+    await flushPromises();
+    expect(currentImage()).toBeInTheDocument();
+    expect(screen.queryByText('Ada')).toBeNull();
   });
 
   it('uses a shuffled playback order without mutating the server order', async () => {

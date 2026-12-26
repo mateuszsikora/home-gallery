@@ -36,6 +36,13 @@ describe('settings repository', () => {
     expect(repository.read()).toEqual(updated);
   });
 
+  it('stores the contributor visibility', () => {
+    expect(repository.update({ showAuthor: true }).showAuthor).toBe(true);
+    expect(repository.read().showAuthor).toBe(true);
+    expect(repository.update({ showAuthor: false }).showAuthor).toBe(false);
+    expect(repository.read().showAuthor).toBe(false);
+  });
+
   it('ignores fields explicitly set to undefined', () => {
     repository.update({ slideDurationMs: 20_000 });
 
