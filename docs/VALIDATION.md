@@ -66,7 +66,7 @@ For production sizing, measure with representative camera images and the configu
 How long a video takes to convert depends almost entirely on the host. Measure yours with a clip from a phone that will send videos:
 
 ```bash
-docker run --rm --volume "$PWD/clip.mov:/clip:ro" \
+docker run --rm --init --volume "$PWD/clip.mov:/clip:ro" \
   ghcr.io/mateuszsikora/home-gallery-app:latest \
   node dist/measure-video-conversion.js /clip
 ```

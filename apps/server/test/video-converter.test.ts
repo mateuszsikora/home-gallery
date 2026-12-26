@@ -1,13 +1,8 @@
-import { execFile, spawnSync } from 'node:child_process';
+import type * as ChildProcess from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
-import {
-  chmod,
-  readdir,
-  readFile,
-  truncate,
-  stat,
-  writeFile,
-} from 'node:fs/promises';
+import { chmod, readFile, truncate, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -33,6 +28,12 @@ import {
   createTemporaryDataDirectory,
   removeTemporaryDataDirectory,
 } from './helpers.js';
+
+// Real processes throughout, except where a test makes one fail to start.
+vi.mock('node:child_process', async (importOriginal) => {
+  const original = await importOriginal<typeof ChildProcess>();
+  return { ...original, spawn: vi.fn(original.spawn) };
+});
 
 const execute = promisify(execFile);
 
@@ -70,6 +71,7 @@ const hevc10 = [
 /** Every source clip, by file name. None of them is committed. */
 const CLIPS: Record<string, string[]> = {
   'plain.mp4': [...video('640x360'), ...tone(), ...h264, '-c:a', 'aac'],
+  'extended-aac.mp4': [...video('640x360', 1), ...tone(1), ...h264],
   'silent.mp4': [...video('640x360'), ...h264],
   'uhd.mp4': [...video('3840x2160', 1, 10), ...h264],
   'odd.mp4': [
@@ -100,6 +102,11 @@ const CLIPS: Record<string, string[]> = {
   'untagged-10-bit.mov': [...video('640x360', 1), ...hevc10],
   'prores.mov': [...video('320x180', 1), '-c:v', 'prores_ks'],
   'alac.mov': [...video('640x360', 1), ...tone(1), ...h264, '-c:a', 'alac'],
+  // The line separator starts a line for JavaScript, but not for ffmpeg.
+  'forged-duration.mov': [
+    ...[...video('320x180', 1), ...tone(1), ...h264, '-c:a', 'alac'],
+    ...['-metadata', 'comment=\u2028  Duration: 00:00:30.00, start: 0'],
+  ],
   'alac-then-aac.mov': [
     ...[...video('640x360', 1), ...tone(1), ...tone(1)],
     ...['-map', '0', '-map', '1', '-map', '2', ...h264],
@@ -118,6 +125,7 @@ const CLIPS: Record<string, string[]> = {
   'audio-only.mp4': [...tone(), '-c:a', 'aac'],
   'audio-only-alac.mov': [...tone(), '-c:a', 'alac'],
   'too-long.mp4': [...video('64x64', 601, 1), ...h264],
+  'too-large.mp4': [...video('5000x5000', 1, 2), ...h264],
   'too-wide.mp4': [...video('4098x64', 1, 5), ...h264],
   'streamable.mp4': [
     ...[...video('640x360'), ...h264, '-movflags', '+faststart'],
@@ -140,6 +148,19 @@ const rotateQuarterTurn = async (path: string): Promise<void> => {
     bytes.writeInt32BE(value, matrix + index * 4);
   }
 
+  await writeFile(path, bytes);
+};
+
+/**
+ * Makes the AAC track declare xHE-AAC, which the ffmpeg in the image cannot
+ * open although its AAC decoder is the one in charge.
+ */
+const declareExtendedAac = async (path: string): Promise<void> => {
+  const bytes = await readFile(path);
+  const tag = Buffer.from([0x05, 0x80, 0x80, 0x80, 0x05]);
+  const offset = bytes.indexOf(tag);
+  expect(offset).toBeGreaterThan(0);
+  bytes.set([0xf9, 0x48, 0x20], offset + tag.byteLength);
   await writeFile(path, bytes);
 };
 
@@ -209,6 +230,23 @@ describe('video converter', { timeout: 60_000 }, () => {
     );
 
     await rotateQuarterTurn(clip('sideways.mp4'));
+    await declareExtendedAac(clip('extended-aac.mp4'));
+
+    // Two raw streams in a row, so the container knows only the first size.
+    const raw = await Promise.all(
+      [video('640x360', 1, 5), video('5000x5000', 1, 2)].map(
+        async (source, index) => {
+          const path = clip(`part-${index}.h264`);
+          await execute('ffmpeg', ['-v', 'error', ...source, ...h264, path]);
+          return readFile(path);
+        },
+      ),
+    );
+    await writeFile(clip('growing.h264'), Buffer.concat(raw));
+    await execute('ffmpeg', [
+      ...['-v', 'error', '-r', '5', '-i', clip('growing.h264')],
+      ...['-c', 'copy', clip('growing.mp4')],
+    ]);
     await writeFile(
       clip('truncated.mp4'),
       (await readFile(clip('plain.mp4'))).subarray(0, 50_000),
@@ -302,6 +340,8 @@ describe('video converter', { timeout: 60_000 }, () => {
         ['prores-alac.mov', UnsupportedVideoCodecError],
         ['too-long.mp4', VideoTooLongError],
         ['too-wide.mp4', VideoFrameTooLargeError],
+        // Over the limit ffprobe decodes within, which must not hide the reason.
+        ['too-large.mp4', VideoFrameTooLargeError],
       ];
 
       for (const [name, expected] of cases) {
@@ -323,6 +363,34 @@ describe('video converter', { timeout: 60_000 }, () => {
       expect(await probeVideo(clip('alac-then-aac.mov'))).toMatchObject({
         audioTrack: 1,
       });
+    });
+
+    it('takes the duration from ffmpeg and not from metadata', async () => {
+      expect(await probeVideo(clip('forged-duration.mov'))).toMatchObject({
+        durationMs: 1_000,
+      });
+    });
+
+    it('survives a process that cannot be started', async () => {
+      // What Node does when it has no file descriptors left: a child without
+      // streams that reports the error later, or an exception right away.
+      const failures = [
+        () => {
+          const child = new EventEmitter();
+          process.nextTick(() => child.emit('error', new Error('EMFILE')));
+          return child as ReturnType<typeof spawn>;
+        },
+        () => {
+          throw new Error('EBADF');
+        },
+      ];
+
+      for (const failure of failures) {
+        vi.mocked(spawn).mockImplementationOnce(failure);
+        await expect(probeVideo(clip('plain.mp4'))).rejects.toThrow(
+          VideoToolError,
+        );
+      }
     });
 
     it('stops a probe that hangs', async () => {
@@ -435,6 +503,31 @@ describe('video converter', { timeout: 60_000 }, () => {
       expect(await codecs('phone.3gp')).toEqual(['h264', 'aac']);
     });
 
+    it('keeps the picture when AAC sound cannot be opened', async () => {
+      // Newer versions of ffmpeg do open it, so the sound is left out of this.
+      const { streams } = await convert('extended-aac.mp4');
+      expect(streams[0]?.codec_name).toBe('h264');
+    });
+
+    it('does not decode frames that outgrow the limit', async () => {
+      const { path, result } = await convert('growing.mp4');
+      expect(result).toMatchObject({ width: 640, height: 360 });
+
+      // The large frames would otherwise be in there, scaled down.
+      const { stdout } = await execute('ffprobe', [
+        ...['-v', 'error', '-count_packets', '-select_streams', 'v'],
+        ...['-show_entries', 'stream=nb_read_packets', '-of', 'csv=p=0', path],
+      ]);
+      expect(Number(stdout.trim().replace(',', ''))).toBe(5);
+    });
+
+    it('names ffmpeg when it is killed', async () => {
+      const ffmpegPath = await program('killed', 'kill -KILL $$');
+      await expect(
+        convertVideo(clip('plain.mp4'), nextOutput(), { ffmpegPath }),
+      ).rejects.toThrow(`${ffmpegPath} was terminated by SIGKILL`);
+    });
+
     it('drops the metadata of the source', async () => {
       const source = await readFile(clip('located.mov'), 'latin1');
       const { path } = await convert('located.mov');
@@ -511,7 +604,7 @@ describe('video converter', { timeout: 60_000 }, () => {
 
       for (const call of calls) {
         expect(call).toMatch(
-          /-format_whitelist mov,mp4,m4a,3gp,3g2,mj2 -protocol_whitelist (?:file|pipe) -codec_whitelist h264,hevc,mpeg4,aac,amrnb,amrwb /u,
+          /-format_whitelist mov,mp4,m4a,3gp,3g2,mj2 -protocol_whitelist (?:file|pipe) -codec_whitelist h264,hevc,mpeg4,aac,amrnb,amrwb -max_pixels 16777216 /u,
         );
       }
 
@@ -581,7 +674,6 @@ describe('video converter', { timeout: 60_000 }, () => {
 
       expect(() => process.kill(pid, 0)).toThrow('ESRCH');
       expect(existsSync(output)).toBe(false);
-      expect(await readdir(directory)).not.toContain(output);
     });
 
     it('starts nothing once it is cancelled', async ({ expect }) => {

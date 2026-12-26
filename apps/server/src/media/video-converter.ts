@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { open, rm, stat, type FileHandle } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 
@@ -39,7 +39,9 @@ const DECODERS = 'h264,hevc,mpeg4,aac,amrnb,amrwb';
 /**
  * What every process that reads an untrusted file is started with. Without the
  * first two a playlist dressed up as a video could make ffmpeg read other files
- * or open connections; the third keeps dozens of old decoders out of reach.
+ * or open connections; the third keeps dozens of old decoders out of reach. The
+ * last is for a frame size that is not the declared one or grows on the way: a
+ * file of a few hundred kilobytes could otherwise take gigabytes to decode.
  */
 const inputGuards = (protocol: 'file' | 'pipe'): string[] => [
   '-format_whitelist',
@@ -48,6 +50,8 @@ const inputGuards = (protocol: 'file' | 'pipe'): string[] => [
   protocol,
   '-codec_whitelist',
   DECODERS,
+  '-max_pixels',
+  String(MAX_VIDEO_FRAME_EDGE ** 2),
 ];
 
 /** Names the protocol, so no path can be taken for an option or a URL. */
@@ -153,6 +157,8 @@ export interface ConvertedVideo {
 }
 
 interface RunOptions {
+  /** What errors call the program, where the command only launches it. */
+  name?: string;
   signal: AbortSignal | undefined;
   /** Without a watchdog this bounds the total time. */
   timeoutMs: number;
@@ -182,15 +188,32 @@ const run = (
   options: RunOptions,
 ): Promise<RunResult> =>
   new Promise((resolve, reject) => {
-    const { signal, watchdog } = options;
+    const { name = command, signal, watchdog } = options;
     signal?.throwIfAborted();
 
-    // The environment holds the server's credentials, which a program that
-    // parses untrusted files has no use for.
-    const child = spawn(command, args, {
-      env: { PATH: process.env['PATH'] },
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
+    const failToStart = (error: unknown): void => {
+      reject(new VideoToolError(`Could not run ${name}`, { cause: error }));
+    };
+    let child: ChildProcessWithoutNullStreams;
+
+    try {
+      // The environment holds the server's credentials, which a program that
+      // parses untrusted files has no use for.
+      child = spawn(command, args, {
+        env: { PATH: process.env['PATH'] },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    } catch (error) {
+      failToStart(error);
+      return;
+    }
+
+    child.on('error', failToStart);
+
+    // Without a process the event above follows, and there may be no streams:
+    // Node leaves them out when it has run out of file descriptors.
+    if (child.pid === undefined) return;
+
     const stdout: Buffer[] = [];
     let stdoutBytes = 0;
     let stderr = '';
@@ -230,13 +253,6 @@ const run = (
     child.stdin.on('error', () => undefined);
     child.stdin.end(options.input);
 
-    child.on('error', (error) => {
-      failure ??= {
-        reason: new VideoToolError(`Could not run ${command}`, {
-          cause: error,
-        }),
-      };
-    });
     child.on('close', (exitCode, exitSignal) => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
@@ -246,7 +262,7 @@ const run = (
         reject(failure.reason as Error);
       } else if (exitCode === null) {
         reject(
-          new VideoToolError(`${command} was terminated by ${exitSignal}`, {
+          new VideoToolError(`${name} was terminated by ${exitSignal}`, {
             cause: stderr,
           }),
         );
@@ -264,7 +280,7 @@ const runInBackground = (
 ): Promise<RunResult> =>
   // `nice` rather than `os.setPriority`: on Linux the latter reaches only the
   // first thread, and ffmpeg may have started others by then.
-  run('nice', ['-n', '19', command, ...args], options);
+  run('nice', ['-n', '19', command, ...args], { ...options, name: command });
 
 const toolFailure = (tool: string, { exitCode, stderr }: RunResult): Error =>
   new VideoToolError(`${tool} failed with exit code ${exitCode}`, {
@@ -372,7 +388,7 @@ type HdrTransfer = (typeof HDR_TRANSFERS)[number];
 interface Track {
   type: string;
   codec: string | undefined;
-  /** Known only for a track ffprobe itself has read. */
+  /** What is known about a video track. */
   stream?: ProbedStream;
 }
 
@@ -473,12 +489,13 @@ const parseReport = ({ stdout }: RunResult): Inspection => {
 };
 
 /**
- * Reads a file that ffprobe refuses because one of its tracks needs a decoder
- * off the list, most often the sound. ffprobe insists on opening every decoder,
- * whereas ffmpeg opens none for streams it only copies: it lists the tracks,
- * and then hands ffprobe a single video frame without the others.
+ * Reads a file that ffprobe gives up on. ffprobe insists on opening a decoder
+ * for every track, so sound in an unsupported format, or a frame over the size
+ * limit, leaves it with nothing to say about the rest. ffmpeg opens none for
+ * streams it only copies: it lists the tracks, and then hands ffprobe a single
+ * video frame without the others.
  */
-const inspectAroundRefusedDecoder = async (
+const inspectWithoutDecoding = async (
   context: ProbeContext,
   inputPath: string,
 ): Promise<Inspection> => {
@@ -507,27 +524,41 @@ const inspectAroundRefusedDecoder = async (
 
   for (const [, field, index, value] of listing.stdout
     .toString('utf8')
-    .matchAll(/^#(media_type|codec_id) (\d+): (\S+)$/gmu)) {
+    .matchAll(/^#(media_type|codec_id|dimensions) (\d+): (\S+)$/gmu)) {
     const track = (tracks[Number(index)] ??= {
       type: 'unknown',
       codec: undefined,
     });
 
-    if (field === 'media_type') track.type = value ?? 'unknown';
-    else track.codec = knownCodec(value);
+    if (field === 'media_type') {
+      track.type = value ?? 'unknown';
+    } else if (field === 'codec_id') {
+      track.codec = knownCodec(value);
+    } else {
+      const [width = 0, height = 0] = (value ?? '').split('x').map(Number);
+      track.stream = { width, height };
+    }
   }
 
   // Metadata from the file cannot imitate this line: ffmpeg indents and pads
   // the names and the continuation lines of everything it prints from there.
+  // The `m` flag would undo that, because it also takes the line separators for
+  // line starts that ffmpeg prints as they are.
   const [, hours, minutes, seconds] =
-    /^ {2}Duration: (\d+):(\d\d):(\d\d(?:\.\d+)?),/mu.exec(listing.stderr) ??
-    [];
+    /(?:^|\n) {2}Duration: (\d+):(\d\d):(\d\d(?:\.\d+)?),/u.exec(
+      listing.stderr,
+    ) ?? [];
   const durationMs = toMilliseconds(
     Number(hours) * 3_600 + Number(minutes) * 60 + Number(seconds),
   );
   const video = tracks.find(({ type }) => type === 'video');
 
-  if (video?.codec === undefined || !VIDEO_CODECS.has(video.codec)) {
+  // Already enough to refuse the file, and to say why.
+  if (
+    video?.codec === undefined ||
+    !VIDEO_CODECS.has(video.codec) ||
+    isFrameTooLarge(video.stream)
+  ) {
     return { tracks, durationMs };
   }
 
@@ -550,6 +581,27 @@ const inspectAroundRefusedDecoder = async (
 
   if (frameTrack?.stream !== undefined) video.stream = frameTrack.stream;
 
+  // A supported codec has variants its decoder does not implement. Such a track
+  // is no more use than one in another format.
+  for (const [index, track] of tracks
+    .filter(({ type }) => type === 'audio')
+    .entries()) {
+    if (track.codec === undefined || !AUDIO_CODECS.has(track.codec)) continue;
+
+    const { exitCode } = await run(
+      context.ffmpeg,
+      [
+        ...input,
+        ...['-map', `0:a:${index}`, '-frames:a', '1', '-f', 'null', '-'],
+      ],
+      context.runOptions(),
+    );
+
+    if (exitCode === 0) break;
+
+    track.codec = undefined;
+  }
+
   return { tracks, durationMs };
 };
 
@@ -559,14 +611,15 @@ const inspect = async (
 ): Promise<Inspection> => {
   const report = await runFfprobe(context, inputPath);
 
-  if (report.exitCode === 0) return parseReport(report);
-
-  if (report.stderr.includes('not on whitelist')) {
-    return inspectAroundRefusedDecoder(context, inputPath);
-  }
-
-  throw new InvalidVideoError({ cause: report.stderr });
+  // Which of the many possible reasons it was is not always printed, so this is
+  // also where a file that nothing can read ends up.
+  return report.exitCode === 0
+    ? parseReport(report)
+    : inspectWithoutDecoding(context, inputPath);
 };
+
+const isFrameTooLarge = ({ width = 0, height = 0 }: ProbedStream = {}) =>
+  Math.max(width, height) > MAX_VIDEO_FRAME_EDGE;
 
 /** Checks an inspected file against the limits and picks what to convert. */
 const toProbe = ({ tracks, durationMs }: Inspection): VideoProbe => {
@@ -586,7 +639,7 @@ const toProbe = ({ tracks, durationMs }: Inspection): VideoProbe => {
 
   if (durationMs > MAX_VIDEO_DURATION_MS) throw new VideoTooLongError();
 
-  if (Math.max(width, height) > MAX_VIDEO_FRAME_EDGE) {
+  if (isFrameTooLarge(video.stream)) {
     throw new VideoFrameTooLargeError();
   }
 
