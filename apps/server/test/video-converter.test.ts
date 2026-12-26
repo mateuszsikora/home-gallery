@@ -135,6 +135,12 @@ const CLIPS: Record<string, string[]> = {
     ...[...video('640x360'), ...tone(20), ...h264],
     ...['-bsf:v', 'noise=amount=1', '-c:a', 'aac'],
   ],
+  // The reverse. At this frame rate the damaged packets of sound outnumber the
+  // intact ones of the picture by enough for every version to give up.
+  'noisy-sound.mp4': [
+    ...[...video('640x360', 2, 5), ...tone(), ...h264],
+    ...['-c:a', 'aac', '-bsf:a', 'noise=amount=1'],
+  ],
   'lengthy.mp4': [...video('320x180', 6), ...h264],
 };
 
@@ -530,6 +536,13 @@ describe('video converter', { timeout: 60_000 }, () => {
       expect(await describeOutput(output)).toMatchObject([
         { codec_name: 'h264' },
       ]);
+    });
+
+    it('drops sound too damaged to decode and keeps the picture', async () => {
+      const { result, streams } = await convert('noisy-sound.mp4');
+
+      expect(result).toMatchObject({ width: 640, height: 360 });
+      expect(streams).toMatchObject([{ codec_name: 'h264' }]);
     });
 
     it('does not decode frames that outgrow the limit', async () => {

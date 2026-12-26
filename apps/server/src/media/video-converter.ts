@@ -815,8 +815,8 @@ export const convertVideo = async (
   );
   const threads = threadOptions();
 
-  return removingOutputOnFailure(outputPath, async () => {
-    const result = await runInBackground(
+  const encode = (soundTrack: number | undefined): Promise<RunResult> =>
+    runInBackground(
       options.ffmpegPath ?? 'ffmpeg',
       [
         ...['-v', 'error', '-nostdin', '-y', '-nostats'],
@@ -826,7 +826,7 @@ export const convertVideo = async (
         ...inputGuards('file'),
         ...['-i', fileUrl(inputPath)],
         ...['-map', '0:V:0'],
-        ...(audioTrack === undefined ? [] : ['-map', `0:a:${audioTrack}`]),
+        ...(soundTrack === undefined ? [] : ['-map', `0:a:${soundTrack}`]),
         ...['-map_metadata', '-1', '-map_chapters', '-1'],
         ...['-vf', videoFilters(hdrTransfer)],
         ...['-c:v', 'libx264', '-profile:v', 'high', '-preset', 'veryfast'],
@@ -848,6 +848,15 @@ export const convertVideo = async (
         watchdog: createProgressDetector(),
       },
     );
+
+  return removingOutputOnFailure(outputPath, async () => {
+    let result = await encode(audioTrack);
+
+    // ffmpeg does not say whether it gave up over the picture or the sound, and
+    // damaged sound is no reason to refuse a good picture.
+    if (audioTrack !== undefined && isUndecodable(result)) {
+      result = await encode(undefined);
+    }
 
     if (isUndecodable(result)) {
       throw new InvalidVideoError({ cause: result.stderr });
