@@ -1118,6 +1118,34 @@ describe('AdminApp', () => {
       expect(mocks.listMedia).toHaveBeenCalledTimes(3);
     });
 
+    it('ignores a refusal that belongs to an earlier session', async () => {
+      const mocks = createClientMocks([video({ status: 'processing' })]);
+      await openStudio(mocks.client);
+
+      let refuse: (reason: unknown) => void = () => undefined;
+      mocks.listMedia.mockReturnValueOnce(
+        new Promise((_resolve, reject) => {
+          refuse = reject;
+        }),
+      );
+      await advance(REFRESH_MS);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+      await screen.findByText(PASSWORDLESS_INTRO);
+      mocks.listMedia.mockResolvedValue({ items: [], nextCursor: null });
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+      await screen.findByRole('heading', { name: 'Library' });
+      expect(mocks.listMedia).toHaveBeenCalledTimes(3);
+
+      await act(async () =>
+        refuse(new HomeGalleryApiError(401, 'Session expired')),
+      );
+      await advance(REFRESH_MS * 2);
+
+      expect(screen.getByRole('heading', { name: 'Library' })).toBeVisible();
+      expect(mocks.listMedia).toHaveBeenCalledTimes(3);
+    });
+
     it('drops a list that was requested before a deletion', async () => {
       const processing = video({ status: 'processing' });
       const mocks = createClientMocks([firstMedia, processing]);

@@ -392,6 +392,8 @@ export const AdminApp = ({
   const errorRef = useRef<HTMLDivElement>(null);
   /** Counts changes made here, which a list requested earlier does not have. */
   const mediaChanges = useRef(0);
+  /** Counts sign-outs, which tells a late answer to an earlier session. */
+  const endedSessions = useRef(0);
   /** For the background refresh, which outlives the render that started it. */
   const busyActionRef = useRef<string>(undefined);
   busyActionRef.current = busyAction;
@@ -499,6 +501,7 @@ export const AdminApp = ({
   };
 
   const signOut = (message?: string): void => {
+    endedSessions.current += 1;
     setPasswordInput('');
     setSecurityDraft(EMPTY_SECURITY_DRAFT);
     setMedia([]);
@@ -550,6 +553,7 @@ export const AdminApp = ({
 
     const refresh = async (): Promise<void> => {
       const changesBefore = mediaChanges.current;
+      const sessionsBefore = endedSessions.current;
 
       try {
         const items = await listAllMedia(client);
@@ -573,9 +577,12 @@ export const AdminApp = ({
       } catch (reason) {
         // The server checks the session only when an upload starts. Signing out
         // now would hide its result, so one refresh after the running action does
-        // it instead. The same request settles an answer that arrives after the
-        // list has changed, which may even belong to an earlier session.
+        // it instead, and also when the list has changed in the meantime.
         if (isUnauthorized(reason)) {
+          if (sessionsBefore !== endedSessions.current) {
+            return;
+          }
+
           if (cancelled || busyActionRef.current !== undefined) {
             setExpiryPending(true);
           } else {
