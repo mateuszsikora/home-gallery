@@ -1787,6 +1787,35 @@ describe('video playback', () => {
     expect(play).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['media error', 'play rejection'])(
+    'retries a lone video five seconds after a %s on its fourth play',
+    async (failure) => {
+      const { video, play } = await setup({
+        single: true,
+        refreshIntervalMs: 1000,
+      });
+      await emit(video, 'loadedmetadata');
+      for (let replay = 1; replay <= 3; replay++) {
+        if (replay === 3 && failure === 'play rejection') {
+          play.mockRejectedValueOnce(new Error('Blocked'));
+        }
+        await emit(video, 'ended');
+        await advanceTime(0);
+      }
+      expect(play).toHaveBeenCalledTimes(4);
+      if (failure === 'media error') await emit(video, 'error');
+      await advanceTime(4999);
+      expect(prepared()).toBeNull();
+      await advanceTime(1);
+      const retry = prepared();
+      expect(retry).not.toBeNull();
+      expect(retry.src).toBe(mediaUrl(ids.first));
+      await emit(retry, 'loadedmetadata');
+      expect(play).toHaveBeenCalledTimes(5);
+      expect(retry.dataset.state).toBe('current');
+    },
+  );
+
   it('reconsiders a blocked video after the next video completes', async () => {
     const { video, play } = await setup({ secondVideo: true });
     play.mockRejectedValueOnce(new Error('Blocked'));

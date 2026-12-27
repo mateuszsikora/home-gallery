@@ -531,7 +531,13 @@ export const Gallery = ({
     const waitForSlideDeadline = async (): Promise<void> => {
       const current = displayed.current;
       if (current?.item.mimeType === 'video/mp4') {
-        if (finishedVideo.current !== current.key) {
+        // A lone video replays on its own. Keep listening for failures on
+        // every replay so the normal retry delay can recover the display.
+        const shouldAdvance = (): boolean =>
+          ordered.length === 1
+            ? failedVideos.current.has(current.source)
+            : finishedVideo.current === current.key;
+        while (!disposed && !shouldAdvance()) {
           await new Promise<void>((resolve) => {
             wakeVideo.current = resolve;
           });
@@ -691,9 +697,6 @@ export const Gallery = ({
             return;
           await waitForSlideDeadline();
           if (disposed) return;
-          // A lone playable video handles its own replay.
-          if (candidates.length === 0 && failedVideos.current.size === 0)
-            return;
         }
         candidates = untried(candidates);
         let advanced = false;
