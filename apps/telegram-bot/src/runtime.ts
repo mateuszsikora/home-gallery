@@ -103,10 +103,12 @@ export const createTelegramBot = (
     requestTimeoutMs: config.requestTimeoutMs,
     secrets,
   });
+  const stopping = new AbortController();
   const ingestionHandler = createTelegramIngestionHandler({
     homeGalleryClient,
     telegram,
     conversionWatcher,
+    stopSignal: stopping.signal,
     fetch: timeoutFetch(config.requestTimeoutMs),
     logger,
     requestTimeoutMs: config.requestTimeoutMs,
@@ -202,6 +204,7 @@ export const createTelegramBot = (
     stop: (reason) => {
       // First, because Telegraf throws when it is not polling yet.
       conversionWatcher.stop();
+      stopping.abort();
       bot.stop(reason);
       logger.info(reason ? { reason } : {}, 'Telegram bot stopped');
     },

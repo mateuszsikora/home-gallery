@@ -63,6 +63,8 @@ export interface TelegramIngestionOptions {
   >;
   telegram: TelegramGateway;
   conversionWatcher: Pick<ConversionWatcher, 'watch'>;
+  /** Aborted when the bot stops, which ends the videos still to be uploaded. */
+  stopSignal?: AbortSignal;
   fetch?: typeof globalThis.fetch;
   logger: BotLogger;
   requestTimeoutMs: number;
@@ -79,6 +81,7 @@ export type TelegramIngestionResult =
   | 'uploaded'
   | 'processing'
   | 'refused'
+  | 'interrupted'
   | 'failed';
 
 /**
@@ -268,12 +271,20 @@ export const withTimeout = async <Value>(
   operation: () => Promise<Value>,
   timeoutMs: number,
   operationName: string,
+  stopSignal?: AbortSignal,
 ): Promise<Value> => {
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  let onStop: (() => void) | undefined;
+
+  stopSignal?.throwIfAborted();
 
   try {
     return await Promise.race([
       operation(),
+      new Promise<never>((_resolve, reject) => {
+        onStop = () => reject(stopSignal?.reason);
+        stopSignal?.addEventListener('abort', onStop, { once: true });
+      }),
       new Promise<never>((_resolve, reject) => {
         timeout = setTimeout(() => {
           reject(new Error(`${operationName} timed out after ${timeoutMs} ms`));
@@ -284,6 +295,10 @@ export const withTimeout = async <Value>(
   } finally {
     if (timeout) {
       clearTimeout(timeout);
+    }
+
+    if (onStop) {
+      stopSignal?.removeEventListener('abort', onStop);
     }
   }
 };
@@ -506,19 +521,31 @@ export const createTelegramIngestionHandler = (
     }
 
     const isVideo = videoMimeTypes.has(selectedMedia.mimeType);
+    // Telegraf confirms a batch only once all its handlers have finished, and
+    // Telegram delivers an unconfirmed one again after a restart. Videos that
+    // wait for their turn could take longer than a stopping bot is given.
+    const stopSignal = isVideo ? options.stopSignal : undefined;
+    let uploadStarted = false;
     const transfer = async (): Promise<MediaRecord> => {
       const fileUrl = await withTimeout(
         () => options.telegram.getFileLink(selectedMedia.fileId),
         options.requestTimeoutMs,
         'Telegram file lookup',
+        stopSignal,
       );
       const response = await withTimeout(
-        () =>
-          fetchImplementation(fileUrl, {
-            signal: AbortSignal.timeout(options.requestTimeoutMs),
-          }),
+        () => {
+          const timeoutSignal = AbortSignal.timeout(options.requestTimeoutMs);
+
+          return fetchImplementation(fileUrl, {
+            signal: stopSignal
+              ? AbortSignal.any([timeoutSignal, stopSignal])
+              : timeoutSignal,
+          });
+        },
         options.requestTimeoutMs,
         'Telegram file download',
+        stopSignal,
       );
 
       if (!response.ok) {
@@ -531,9 +558,15 @@ export const createTelegramIngestionHandler = (
         () => readDownloadedMedia(response, options.maxDownloadBytes),
         options.requestTimeoutMs,
         'Telegram file read',
+        stopSignal,
       );
+      stopSignal?.throwIfAborted();
       const file = new Blob([bytes], { type: selectedMedia.mimeType });
 
+      // From here on the server may store the file whatever the bot does, so a
+      // stopping bot waits for the answer. Asking for the video again could
+      // otherwise put it in the gallery twice.
+      uploadStarted = true;
       return withTimeout(
         () =>
           options.homeGalleryClient.uploadMedia({
@@ -582,6 +615,19 @@ export const createTelegramIngestionHandler = (
       options.logger.info(logContext, 'Uploaded Telegram media');
       return 'uploaded';
     } catch (error) {
+      if (stopSignal?.aborted && !uploadStarted) {
+        options.logger.info(
+          logContext,
+          'The bot stopped before it uploaded a Telegram video; the source message was retained',
+        );
+        await attemptReply(
+          options,
+          message,
+          'The bot was stopped before it could add this video to the gallery. Send it again in a few minutes.',
+        );
+        return 'interrupted';
+      }
+
       const refusal = isVideo ? videoRefusalReply(error) : undefined;
 
       if (refusal !== undefined) {

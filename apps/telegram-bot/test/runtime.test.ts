@@ -487,3 +487,96 @@ describe('Telegram runtime video conversions', () => {
     expect(runtime.requests).not.toContain(STATUS_PATH);
   });
 });
+
+describe('Telegram runtime shutdown', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('confirms a batch with waiting videos, so Telegram does not send it again', async () => {
+    const updates = [1, 2, 3].map((id) => ({
+      update_id: id,
+      message: {
+        message_id: id,
+        date: 1_785_000_000,
+        chat: CHAT,
+        from: { id: 123, is_bot: false, first_name: 'Ada' },
+        ...VIDEO,
+      },
+    }));
+    const polls: object[] = [];
+    const replies: string[] = [];
+    // Everything below this call is Telegraf's own polling loop.
+    vi.spyOn(Telegram.prototype, 'callApi').mockImplementation((async (
+      method: string,
+      payload: { text?: string },
+      options?: { signal?: AbortSignal },
+    ) => {
+      switch (method) {
+        case 'getMe':
+          return { id: 1, is_bot: true, first_name: 'Gallery' };
+        case 'getUpdates':
+          polls.push(payload);
+          options?.signal?.throwIfAborted?.();
+          return polls.length === 1 ? updates : [];
+        case 'getFile':
+          return { file_path: 'video.mp4' };
+        case 'sendMessage':
+          replies.push(payload.text ?? '');
+          return { message_id: PROCESSING_REPLY_ID };
+        default:
+          return true;
+      }
+    }) as never);
+    let downloads = 0;
+    let uploads = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const { hostname, pathname } = new URL(String(input));
+
+      if (hostname === 'api.telegram.org') {
+        downloads += 1;
+
+        // The second download stalls until it is aborted.
+        return new Response(
+          downloads === 1
+            ? new Uint8Array([1, 2, 3])
+            : new ReadableStream({
+                start: (controller) => {
+                  init?.signal?.addEventListener('abort', () => {
+                    controller.error(init.signal?.reason);
+                  });
+                },
+              }),
+        );
+      }
+
+      if (pathname === '/api/media') {
+        uploads += 1;
+        return Response.json(VIDEO_RECORD, { status: 202 });
+      }
+
+      return Response.json(CONTRIBUTOR);
+    });
+    const bot = createTelegramBot(CONFIG, {
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+    });
+
+    const finished = bot.launch();
+    await vi.waitFor(() => expect(downloads).toBe(2));
+    expect(polls).toHaveLength(1);
+    bot.stop('SIGTERM');
+    await finished;
+
+    expect(downloads).toBe(2);
+    expect(uploads).toBe(1);
+    expect(replies).toEqual([
+      expect.stringContaining('being processed'),
+      expect.stringContaining('Send it again'),
+      expect.stringContaining('Send it again'),
+    ]);
+    // An offset above the last update is how a bot confirms it.
+    expect(polls.at(-1)).toEqual({ offset: 4, limit: 1 });
+  });
+});

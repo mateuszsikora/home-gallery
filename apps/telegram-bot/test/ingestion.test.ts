@@ -111,6 +111,7 @@ interface LogEntry {
 const createHarness = (
   status: TelegramContributorStatus = 'approved',
   maxDownloadBytes = 1_024,
+  stopSignal?: AbortSignal,
 ) => {
   const calls: string[] = [];
   const logs: LogEntry[] = [];
@@ -158,6 +159,7 @@ const createHarness = (
     logger,
     requestTimeoutMs: 100,
     maxDownloadBytes,
+    ...(stopSignal === undefined ? {} : { stopSignal }),
   });
 
   return {
@@ -759,6 +761,64 @@ describe('Telegram video ingestion', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  const STOPPED_REPLY =
+    'The bot was stopped before it could add this video to the gallery. Send it again in a few minutes.';
+
+  it('finishes an upload under way when stopped and refuses the rest', async () => {
+    const stopping = new AbortController();
+    const harness = createHarness('approved', 1_024, stopping.signal);
+    let finishUpload = (): void => undefined;
+    harness.uploadMedia.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishUpload = () => resolve(VIDEO_RECORD);
+        }),
+    );
+    const results = [1, 2, 3].map((messageId) =>
+      harness.handler({ ...videoMessage(), messageId }),
+    );
+    await vi.waitFor(() => expect(harness.uploadMedia).toHaveBeenCalled());
+
+    stopping.abort();
+    finishUpload();
+
+    await expect(Promise.all(results)).resolves.toEqual([
+      'processing',
+      'interrupted',
+      'interrupted',
+    ]);
+    expect(harness.uploadMedia).toHaveBeenCalledOnce();
+    expect(harness.getFileLink).toHaveBeenCalledOnce();
+    expect(harness.deleteMessage).not.toHaveBeenCalled();
+    expect(harness.reply.mock.calls.slice(1)).toEqual([
+      [PHOTO_MESSAGE.chatId, 2, STOPPED_REPLY],
+      [PHOTO_MESSAGE.chatId, 3, STOPPED_REPLY],
+    ]);
+  });
+
+  it('does not ask for a video again when an upload under way fails', async () => {
+    const stopping = new AbortController();
+    const harness = createHarness('approved', 1_024, stopping.signal);
+    harness.uploadMedia.mockImplementationOnce(async () => {
+      stopping.abort();
+      throw new Error('API unavailable');
+    });
+
+    await expect(harness.handler(videoMessage())).resolves.toBe('failed');
+
+    expect(harness.reply).toHaveBeenCalledExactlyOnceWith(
+      PHOTO_MESSAGE.chatId,
+      42,
+      expect.stringContaining('The upload failed.'),
+    );
+  });
+
+  it('still ingests a photo while stopping', async () => {
+    const harness = createHarness('approved', 1_024, AbortSignal.abort());
+
+    await expect(harness.handler(PHOTO_MESSAGE)).resolves.toBe('uploaded');
   });
 
   const refusal = (status: number, code: ApiErrorCode, text: string) =>
