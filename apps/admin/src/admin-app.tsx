@@ -528,13 +528,20 @@ export const AdminApp = ({
   const processingIds = media
     .filter(({ status }) => status === 'processing')
     .map(({ id }) => id);
+  // The server counts every refused request toward its limit on failed
+  // sign-ins, so asking on would lock the administrator out of the next one.
+  const expiryWaits = expiryPending && busyAction !== undefined;
 
   // Only the list is loaded again: `openStudio` would also replace the drafts
   // somebody is typing in.
   useEffect(() => {
     // A pending expiry needs another request even if the action that delayed it
     // removed the last converting video.
-    if (phase !== 'ready' || (processingIds.length === 0 && !expiryPending)) {
+    if (
+      phase !== 'ready' ||
+      expiryWaits ||
+      (processingIds.length === 0 && !expiryPending)
+    ) {
       return;
     }
 
@@ -565,14 +572,15 @@ export const AdminApp = ({
         }
       } catch (reason) {
         // The server checks the session only when an upload starts. Signing out
-        // now would hide its result, so a later refresh does it instead.
+        // now would hide its result, so one refresh after the running action does
+        // it instead.
         if (!cancelled && isUnauthorized(reason)) {
           if (busyActionRef.current === undefined) {
             signOut('Your session expired. Open the studio again to continue.');
-            return;
+          } else {
+            setExpiryPending(true);
           }
-
-          setExpiryPending(true);
+          return;
         }
         // Anything else may pass, and nobody asked for this request.
       }
@@ -594,7 +602,7 @@ export const AdminApp = ({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [client, expiryPending, phase, processingIds.join()]);
+  }, [client, expiryPending, expiryWaits, phase, processingIds.join()]);
 
   const authenticate = async (
     event: FormEvent<HTMLFormElement>,

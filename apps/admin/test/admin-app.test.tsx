@@ -1032,7 +1032,9 @@ describe('AdminApp', () => {
       mocks.listMedia.mockRejectedValue(
         new HomeGalleryApiError(401, 'Session expired'),
       );
-      await advance(REFRESH_MS);
+      // Every refused request counts toward the server's sign-in limit, so a
+      // long upload must not repeat them.
+      await advance(REFRESH_MS * 12);
 
       expect(mocks.listMedia).toHaveBeenCalledTimes(2);
       expect(screen.queryByRole('alert')).toBeNull();
@@ -1047,6 +1049,7 @@ describe('AdminApp', () => {
       expect(screen.getByRole('alert')).toHaveTextContent(
         'Your session expired',
       );
+      expect(mocks.listMedia).toHaveBeenCalledTimes(3);
     });
 
     it('still ends an expired session after the last converting video is deleted', async () => {
