@@ -268,6 +268,9 @@ describe('createHomeGalleryClient', () => {
       imageFit: 'blur',
       videoSound: false,
       maxVideoDurationMs: 60000,
+      maxUploadBytes: null,
+      // Less than an administrator can set, which the environment may be.
+      effectiveMaxUploadBytes: 1_024,
     } as const;
     const client = createHomeGalleryClient({
       baseUrl: 'https://gallery.example.test',
@@ -276,7 +279,9 @@ describe('createHomeGalleryClient', () => {
     });
 
     await client.getAdminSession();
-    await client.updateSettings({ slideDurationMs: 9_000 });
+    expect(await client.updateSettings({ slideDurationMs: 9_000 })).toEqual(
+      settings,
+    );
 
     expect(requests[0]).toMatchObject({
       method: 'GET',

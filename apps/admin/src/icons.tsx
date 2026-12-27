@@ -75,6 +75,25 @@ export const ImageIcon = (props: IconProps): ReactElement => (
   </Icon>
 );
 
+export const PlayIcon = (props: IconProps): ReactElement => (
+  <Icon {...props}>
+    <path d="M8 5.5v13l10.5-6.5Z" fill="currentColor" />
+  </Icon>
+);
+
+export const VideoIcon = (props: IconProps): ReactElement => (
+  <Icon {...props}>
+    <rect height="13" rx="2.5" width="12.5" x="3" y="5.5" />
+    <path d="m15.5 10.5 5.5-3v9l-5.5-3Z" />
+  </Icon>
+);
+
+export const CloseIcon = (props: IconProps): ReactElement => (
+  <Icon {...props}>
+    <path d="m6.5 6.5 11 11m0-11-11 11" />
+  </Icon>
+);
+
 export const UsersIcon = (props: IconProps): ReactElement => (
   <Icon {...props}>
     <circle cx="9.5" cy="8.5" r="3.5" />

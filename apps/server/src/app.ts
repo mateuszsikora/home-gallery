@@ -44,6 +44,7 @@ import { registerPlaylistRoute } from './http/playlist-route.js';
 import { FixedWindowRateLimiter } from './http/rate-limit.js';
 import { registerSettingsRoutes } from './http/settings-routes.js';
 import { registerTelegramContributorRoutes } from './http/telegram-contributor-routes.js';
+import { effectiveMaxUploadBytes } from './http/upload-limit.js';
 import {
   startDisplayVariantWorker,
   type DisplayVariantWorker,
@@ -168,12 +169,12 @@ export const createApp = async (
       sessionStore: adminSessionStore,
     });
 
+    // The upload route adds the file size limit, which can change at runtime.
     await app.register(multipart, {
       limits: {
         fieldNameSize: 64,
         fieldSize: 1_024,
         fields: 4,
-        fileSize: config.maxUploadBytes,
         files: 1,
         parts: 5,
       },
@@ -219,7 +220,7 @@ export const createApp = async (
         dataDirectory: config.dataDirectory,
         appliedMigrations,
         prunedTemporaryFiles,
-        maxUploadBytes: config.maxUploadBytes,
+        maxUploadBytes: effectiveMaxUploadBytes(app),
         maxStoredFiles: config.maxStoredFiles,
         allowedOrigins: config.allowedOrigins,
         trustedProxies: config.trustedProxies,

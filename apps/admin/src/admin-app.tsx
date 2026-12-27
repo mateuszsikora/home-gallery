@@ -12,24 +12,33 @@ import {
   createHomeGalleryClient,
   type HomeGalleryClient,
 } from '@home-gallery/api-client';
-import { MIN_ADMIN_PASSWORD_LENGTH } from '@home-gallery/shared-types';
+import {
+  MAX_UPLOAD_LIMIT_BYTES,
+  MIN_ADMIN_PASSWORD_LENGTH,
+  MIN_UPLOAD_LIMIT_BYTES,
+} from '@home-gallery/shared-types';
 
 import {
   AlertIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronUpIcon,
+  CloseIcon,
   ImageIcon,
+  PlayIcon,
   ShieldIcon,
   SignOutIcon,
   TrashIcon,
   UploadIcon,
   UsersIcon,
+  VideoIcon,
 } from './icons.js';
+import { VideoPlayer } from './video-player.js';
 import type {
   ApiErrorCode,
   AdminSettings,
   ImageFit,
+  MediaFailureCode,
   MediaRecord,
   PlaybackMode,
   TelegramContributor,
@@ -43,6 +52,7 @@ export type AdminClient = Pick<
   | 'deleteAdminSession'
   | 'deleteMedia'
   | 'getAdminAuthStatus'
+  | 'getAdminMediaContentUrl'
   | 'getAdminMediaThumbnailUrl'
   | 'getAdminSession'
   | 'getSettings'
@@ -82,6 +92,12 @@ const EMPTY_SECURITY_DRAFT: SecurityDraft = {
   newPassword: '',
 };
 
+/** The upload limit as the server last reported it. */
+type UploadLimit = Pick<
+  AdminSettings,
+  'effectiveMaxUploadBytes' | 'maxUploadBytes'
+>;
+
 type Phase = 'loading' | 'ready' | 'signed-out';
 
 interface ImageFitChoice {
@@ -92,7 +108,7 @@ interface ImageFitChoice {
 
 const IMAGE_FIT_CHOICES: readonly ImageFitChoice[] = [
   {
-    description: 'Show the whole photo over a blurred copy of itself.',
+    description: 'Show the whole picture over a blurred copy of itself.',
     label: 'Blurred edges',
     value: 'blur',
   },
@@ -116,6 +132,45 @@ const toSettingsDraft = (settings: AdminSettings): SettingsDraft => ({
   maxVideoDurationSeconds: String(settings.maxVideoDurationMs / 1000),
   slideDurationSeconds: String(settings.slideDurationMs / 1_000),
 });
+
+const BYTES_PER_MIB = 1024 * 1024;
+const MIN_UPLOAD_LIMIT_MIB = MIN_UPLOAD_LIMIT_BYTES / BYTES_PER_MIB;
+const MAX_UPLOAD_LIMIT_MIB = MAX_UPLOAD_LIMIT_BYTES / BYTES_PER_MIB;
+
+/** Empty while nothing is stored, so that saving never copies the default. */
+const toUploadLimitDraft = ({ maxUploadBytes }: UploadLimit): string =>
+  maxUploadBytes === null ? '' : String(maxUploadBytes / BYTES_PER_MIB);
+
+/** The environment may set a limit below 1 MiB, which needs a smaller unit. */
+const formatUploadLimit = (bytes: number): string => {
+  const [value, unit] =
+    bytes < BYTES_PER_MIB
+      ? [bytes / 1024, 'KiB']
+      : [bytes / BYTES_PER_MIB, 'MiB'];
+
+  return `${Number(value.toFixed(2))} ${unit}`;
+};
+
+const MEDIA_REFRESH_INTERVAL_MS = 5_000;
+
+const FAILURE_MESSAGE: Readonly<Record<MediaFailureCode, string>> = {
+  unreadable:
+    'This video could not be decoded. Export it as a new MP4 file and upload that instead.',
+  timeout:
+    'The conversion stopped making progress and was given up. Try a shorter or smaller copy of the video.',
+  interrupted:
+    'The server stopped three times while converting this video, possibly because it ran out of memory. Try a smaller copy.',
+  internal:
+    'The server could not convert this video, for example because its disk is full. Its log has the details.',
+};
+
+const mediaNoun = ({ mediaType }: MediaRecord): string =>
+  mediaType === 'video' ? 'video' : 'photo';
+
+const formatDuration = (durationMs: number): string => {
+  const seconds = Math.max(1, Math.round(durationMs / 1_000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+};
 
 const sortMedia = (items: readonly MediaRecord[]): MediaRecord[] =>
   [...items].sort(
@@ -319,8 +374,11 @@ export const AdminApp = ({
   const [media, setMedia] = useState<MediaRecord[]>([]);
   const [contributors, setContributors] = useState<TelegramContributor[]>([]);
   const [settingsDraft, setSettingsDraft] = useState<SettingsDraft>();
+  const [uploadLimit, setUploadLimit] = useState<UploadLimit>();
+  const [uploadLimitDraft, setUploadLimitDraft] = useState('');
   const [busyAction, setBusyAction] = useState<string>();
   const [deleteCandidate, setDeleteCandidate] = useState<string>();
+  const [playingId, setPlayingId] = useState<string>();
   const [selectedFileName, setSelectedFileName] = useState<string>();
   const [previewFailures, setPreviewFailures] = useState<Set<string>>(
     () => new Set(),
@@ -330,6 +388,8 @@ export const AdminApp = ({
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const confirmDeleteRef = useRef<HTMLButtonElement>(null);
   const errorRef = useRef<HTMLDivElement>(null);
+  /** Counts changes made here, which a list requested earlier does not have. */
+  const mediaChanges = useRef(0);
 
   const clientFactory = useMemo(
     () =>
@@ -343,10 +403,31 @@ export const AdminApp = ({
   );
   const client = useMemo(() => clientFactory(), [clientFactory]);
 
+  const changeMedia = (
+    change: (items: MediaRecord[]) => MediaRecord[],
+  ): void => {
+    mediaChanges.current += 1;
+    setMedia(change);
+  };
+
+  const forgetPreviewFailures = (ids: readonly string[]): void => {
+    setPreviewFailures((failures) => {
+      const next = new Set(failures);
+      ids.forEach((id) => next.delete(id));
+      return next;
+    });
+  };
+
+  const showUploadLimit = (settings: AdminSettings): void => {
+    setUploadLimit(settings);
+    setUploadLimitDraft(toUploadLimitDraft(settings));
+  };
+
   const openStudio = (studio: StudioData): void => {
     setMedia(studio.media);
     setContributors(studio.contributors);
     setSettingsDraft(toSettingsDraft(studio.settings));
+    showUploadLimit(studio.settings);
     setPasswordConfigured(studio.passwordConfigured);
     setUploadsEnabled(studio.uploadsEnabled);
     setSecurityDraft(EMPTY_SECURITY_DRAFT);
@@ -418,6 +499,9 @@ export const AdminApp = ({
     setMedia([]);
     setContributors([]);
     setSettingsDraft(undefined);
+    setUploadLimit(undefined);
+    setUploadLimitDraft('');
+    setPlayingId(undefined);
     setBusyAction(undefined);
     setDeleteCandidate(undefined);
     setSelectedFileName(undefined);
@@ -434,6 +518,65 @@ export const AdminApp = ({
 
     setError(`${context} ${errorDetail(reason)}`);
   };
+
+  const processingIds = media
+    .filter(({ status }) => status === 'processing')
+    .map(({ id }) => id);
+
+  // Only the list is loaded again: `openStudio` would also replace the drafts
+  // somebody is typing in.
+  useEffect(() => {
+    if (phase !== 'ready' || processingIds.length === 0) {
+      return;
+    }
+
+    let cancelled = false;
+    let timer: number;
+
+    const refresh = async (): Promise<void> => {
+      const changesBefore = mediaChanges.current;
+
+      try {
+        const items = await listAllMedia(client);
+
+        // A list from before a change made here would undo it on the screen.
+        if (!cancelled && changesBefore === mediaChanges.current) {
+          forgetPreviewFailures(
+            items
+              .filter(
+                ({ id, status }) =>
+                  status === 'ready' && processingIds.includes(id),
+              )
+              .map(({ id }) => id),
+          );
+          setMedia(items);
+        }
+      } catch (reason) {
+        if (!cancelled && isUnauthorized(reason)) {
+          signOut('Your session expired. Open the studio again to continue.');
+          return;
+        }
+        // Anything else may pass, and nobody asked for this request.
+      }
+
+      if (!cancelled) {
+        schedule();
+      }
+    };
+    const schedule = (): void => {
+      timer = window.setTimeout(
+        () => void refresh(),
+        MEDIA_REFRESH_INTERVAL_MS,
+      );
+    };
+
+    schedule();
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [client, phase, processingIds.join()]);
 
   const authenticate = async (
     event: FormEvent<HTMLFormElement>,
@@ -580,7 +723,7 @@ export const AdminApp = ({
     const file = uploadInputRef.current?.files?.[0];
 
     if (file === undefined) {
-      setError('Choose an image to upload.');
+      setError('Choose a photo or video to upload.');
       return;
     }
 
@@ -594,7 +737,7 @@ export const AdminApp = ({
         source: 'admin',
         authorName: 'Administrator',
       });
-      setMedia((items) =>
+      changeMedia((items) =>
         sortMedia([
           ...items.filter((item) => item.id !== uploaded.id),
           uploaded,
@@ -602,7 +745,11 @@ export const AdminApp = ({
       );
       form.reset();
       setSelectedFileName(undefined);
-      setNotice(`${file.name} was uploaded and added to the gallery.`);
+      setNotice(
+        uploaded.status === 'processing'
+          ? `${file.name} was uploaded. The conversion continues in the background, and the video joins the gallery once it is done.`
+          : `${file.name} was uploaded and added to the gallery.`,
+      );
     } catch (reason) {
       // Only this code says the deployment itself refuses ingestion from this
       // session, which on this route means the upload capability is off, so a
@@ -613,8 +760,19 @@ export const AdminApp = ({
         setUploadsEnabled(false);
         setSelectedFileName(undefined);
         setError('Browser uploads are disabled on this server.');
+      } else if (
+        reason instanceof HomeGalleryApiError &&
+        reason.status === 413
+      ) {
+        // The status is enough here, because a proxy in front of the server can
+        // refuse the largest files itself, without an error code.
+        setError(
+          `${file.name} is too large. ${
+            reason.code === undefined ? '' : `${reason.message}. `
+          }You can change the limit under Uploads on this page.`,
+        );
       } else {
-        handleActionFailure(reason, 'The image could not be uploaded.');
+        handleActionFailure(reason, 'The file could not be uploaded.');
       }
     } finally {
       setBusyAction(undefined);
@@ -633,18 +791,14 @@ export const AdminApp = ({
       const updated = await client.updateMedia(item.id, {
         enabled: !item.enabled,
       });
-      setMedia((items) =>
+      changeMedia((items) =>
         sortMedia(
           items.map((candidate) =>
             candidate.id === item.id ? updated : candidate,
           ),
         ),
       );
-      setPreviewFailures((failures) => {
-        const next = new Set(failures);
-        next.delete(item.id);
-        return next;
-      });
+      forgetPreviewFailures([item.id]);
       setNotice(
         `${item.originalFilename} is now ${updated.enabled ? 'visible' : 'hidden'} in the gallery.`,
       );
@@ -675,7 +829,7 @@ export const AdminApp = ({
 
     try {
       await client.updateMedia(item.id, { sortOrder: nextIndex });
-      setMedia((items) => {
+      changeMedia((items) => {
         const reordered = [...items];
         const sourceIndex = reordered.findIndex(({ id }) => id === item.id);
 
@@ -715,20 +869,19 @@ export const AdminApp = ({
 
     try {
       await client.deleteMedia(item.id);
-      setMedia((items) =>
+      changeMedia((items) =>
         items
           .filter(({ id }) => id !== item.id)
           .map((candidate, sortOrder) => ({ ...candidate, sortOrder })),
       );
-      setPreviewFailures((failures) => {
-        const next = new Set(failures);
-        next.delete(item.id);
-        return next;
-      });
+      forgetPreviewFailures([item.id]);
       setDeleteCandidate(undefined);
       setNotice(`${item.originalFilename} was permanently deleted.`);
     } catch (reason) {
-      handleActionFailure(reason, 'The image could not be deleted.');
+      handleActionFailure(
+        reason,
+        `The ${mediaNoun(item)} could not be deleted.`,
+      );
     } finally {
       setBusyAction(undefined);
     }
@@ -824,6 +977,46 @@ export const AdminApp = ({
     }
   };
 
+  const saveUploadLimit = async (
+    maxUploadBytes: number | null,
+  ): Promise<void> => {
+    if (busyAction !== undefined) {
+      return;
+    }
+
+    clearMessages();
+
+    if (
+      maxUploadBytes !== null &&
+      !(
+        maxUploadBytes >= MIN_UPLOAD_LIMIT_BYTES &&
+        maxUploadBytes <= MAX_UPLOAD_LIMIT_BYTES
+      )
+    ) {
+      setError(
+        `Enter an upload limit from ${MIN_UPLOAD_LIMIT_MIB} to ${MAX_UPLOAD_LIMIT_MIB} MiB.`,
+      );
+      return;
+    }
+
+    setBusyAction('upload-limit');
+
+    try {
+      const updated = await client.updateSettings({ maxUploadBytes });
+      showUploadLimit(updated);
+      const limit = formatUploadLimit(updated.effectiveMaxUploadBytes);
+      setNotice(
+        maxUploadBytes === null
+          ? `The server default of ${limit} applies to uploads again.`
+          : `Uploads can now be up to ${limit}.`,
+      );
+    } catch (reason) {
+      handleActionFailure(reason, 'The upload limit could not be saved.');
+    } finally {
+      setBusyAction(undefined);
+    }
+  };
+
   if (phase === 'signed-out') {
     return (
       <main className="auth">
@@ -885,6 +1078,7 @@ export const AdminApp = ({
   if (
     phase === 'loading' ||
     settingsDraft === undefined ||
+    uploadLimit === undefined ||
     client === undefined
   ) {
     return (
@@ -946,11 +1140,11 @@ export const AdminApp = ({
                 <div>
                   <h2 id="library-title">Library</h2>
                   <p className="panel__hint">
-                    Photos in rotation, in playback order.
+                    Photos and videos, in playback order.
                   </p>
                 </div>
                 <span className="badge">
-                  {media.length} {media.length === 1 ? 'photo' : 'photos'}
+                  {media.length} {media.length === 1 ? 'item' : 'items'}
                 </span>
               </div>
 
@@ -961,7 +1155,7 @@ export const AdminApp = ({
                     onSubmit={(event) => void uploadMedia(event)}
                   >
                     <div className="uploader__field">
-                      <label htmlFor="media-upload">Add a photograph</label>
+                      <label htmlFor="media-upload">Add a photo or video</label>
                       {/*
                        * The native file control is replaced by a button that
                        * forwards the click, so the row matches the rest of the
@@ -979,11 +1173,12 @@ export const AdminApp = ({
                           Choose file
                         </button>
                         <span className="file-picker__name" id="upload-hint">
-                          {selectedFileName ?? 'JPEG, PNG, WebP, HEIC or HEIF'}
+                          {selectedFileName ??
+                            'JPEG, PNG, WebP, HEIC, HEIF, MP4 or MOV'}
                         </span>
                       </div>
                       <input
-                        accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif"
+                        accept="image/jpeg,image/png,image/webp,image/heic,image/heif,video/mp4,video/quicktime,.heic,.heif,.mp4,.mov"
                         aria-describedby="upload-hint"
                         className="sr-only"
                         id="media-upload"
@@ -1004,12 +1199,12 @@ export const AdminApp = ({
                       type="submit"
                     >
                       <UploadIcon />
-                      {busyAction === 'upload' ? 'Uploading…' : 'Upload photo'}
+                      {busyAction === 'upload' ? 'Uploading…' : 'Upload'}
                     </button>
                   </form>
                 ) : (
                   <p className="uploader-note">
-                    Browser uploads are disabled on this server. Photographs
+                    Browser uploads are disabled on this server. New items
                     arrive through Telegram or another ingestion client.
                   </p>
                 )}
@@ -1017,10 +1212,10 @@ export const AdminApp = ({
                 {media.length === 0 ? (
                   <div className="empty">
                     <ImageIcon />
-                    <h3>No photos yet</h3>
+                    <h3>No photos or videos yet</h3>
                     <p>
                       {uploadsEnabled
-                        ? 'Upload a photograph or approve a Telegram contributor to fill the rotation.'
+                        ? 'Upload a photo or video, or approve a Telegram contributor to fill the rotation.'
                         : 'Approve a Telegram contributor to fill the rotation.'}
                     </p>
                   </div>
@@ -1030,16 +1225,58 @@ export const AdminApp = ({
                       const previewFailed = previewFailures.has(item.id);
                       const deleting = deleteCandidate === item.id;
                       const busyDeleting = busyAction === `delete:${item.id}`;
+                      const isVideo = item.mediaType === 'video';
+                      const ready = item.status === 'ready';
+                      const playing = ready && playingId === item.id;
 
                       return (
                         <li key={item.id}>
                           <article
-                            className={`media${item.enabled ? '' : ' media--hidden'}`}
+                            className={`media${item.enabled ? '' : ' media--hidden'}${playing ? ' media--playing' : ''}`}
                           >
                             <div className="media__thumb">
-                              {previewFailed ? (
+                              {playing ? (
+                                <>
+                                  <VideoPlayer
+                                    height={item.height}
+                                    label={`Video ${item.originalFilename}`}
+                                    onError={() => {
+                                      setPlayingId(undefined);
+                                      setNotice(undefined);
+                                      setError(
+                                        `${item.originalFilename} could not be played.`,
+                                      );
+                                    }}
+                                    source={client.getAdminMediaContentUrl(
+                                      item.id,
+                                    )}
+                                    width={item.width}
+                                  />
+                                  <button
+                                    aria-label={`Close ${item.originalFilename}`}
+                                    className="icon-button media__close"
+                                    onClick={() => {
+                                      setPlayingId(undefined);
+                                    }}
+                                    type="button"
+                                  >
+                                    <CloseIcon />
+                                  </button>
+                                </>
+                              ) : previewFailed || !ready ? (
                                 <span className="media__fallback">
-                                  <ImageIcon />
+                                  {item.status === 'processing' ? (
+                                    <span
+                                      className="spinner"
+                                      aria-hidden="true"
+                                    />
+                                  ) : item.status === 'failed' ? (
+                                    <AlertIcon />
+                                  ) : isVideo ? (
+                                    <VideoIcon />
+                                  ) : (
+                                    <ImageIcon />
+                                  )}
                                 </span>
                               ) : (
                                 <img
@@ -1057,9 +1294,34 @@ export const AdminApp = ({
                                   width={item.width}
                                 />
                               )}
-                              <span className="media__index" aria-hidden="true">
-                                {index + 1}
-                              </span>
+                              {playing ? null : (
+                                <span
+                                  className="media__index"
+                                  aria-hidden="true"
+                                >
+                                  {index + 1}
+                                </span>
+                              )}
+                              {isVideo && ready && !playing ? (
+                                <>
+                                  <button
+                                    aria-label={`Play ${item.originalFilename}`}
+                                    className="media__play"
+                                    onClick={() => {
+                                      setPlayingId(item.id);
+                                    }}
+                                    type="button"
+                                  >
+                                    <PlayIcon />
+                                  </button>
+                                  {item.durationMs === undefined ? null : (
+                                    <span className="media__length">
+                                      <span className="sr-only">Length </span>
+                                      {formatDuration(item.durationMs)}
+                                    </span>
+                                  )}
+                                </>
+                              ) : null}
                             </div>
 
                             <div className="media__main">
@@ -1071,6 +1333,18 @@ export const AdminApp = ({
                                 {formatTimestamp(item.uploadedAt)} ·{' '}
                                 {item.width} × {item.height}
                               </p>
+                              {item.status === 'processing' ? (
+                                <p className="media__status">Converting…</p>
+                              ) : null}
+                              {item.status === 'failed' ? (
+                                <p className="media__status media__status--failed">
+                                  {
+                                    FAILURE_MESSAGE[
+                                      item.failureCode ?? 'internal'
+                                    ]
+                                  }
+                                </p>
+                              ) : null}
                             </div>
 
                             <div className="media__controls">
@@ -1131,11 +1405,11 @@ export const AdminApp = ({
                               >
                                 <div>
                                   <strong id={`delete-title-${item.id}`}>
-                                    Delete this photo?
+                                    Delete this {mediaNoun(item)}?
                                   </strong>
                                   <p>
-                                    The image file is removed permanently and
-                                    cannot be restored.
+                                    The {mediaNoun(item)} is removed permanently
+                                    and cannot be restored.
                                   </p>
                                 </div>
                                 <div className="confirm__actions">
@@ -1158,7 +1432,7 @@ export const AdminApp = ({
                                   >
                                     {busyDeleting
                                       ? 'Deleting…'
-                                      : 'Delete photo'}
+                                      : `Delete ${mediaNoun(item)}`}
                                   </button>
                                 </div>
                               </div>
@@ -1276,6 +1550,91 @@ export const AdminApp = ({
                     })}
                   </ul>
                 )}
+              </div>
+            </section>
+
+            <section
+              aria-labelledby="uploads-title"
+              className="panel"
+              id="uploads"
+            >
+              <div className="panel__header">
+                <div>
+                  <h2 id="uploads-title">Uploads</h2>
+                  <p className="panel__hint">
+                    One size limit for every photo and video, whether it comes
+                    from this app, Telegram, or another client.
+                  </p>
+                </div>
+                <span className="badge">
+                  Up to {formatUploadLimit(uploadLimit.effectiveMaxUploadBytes)}
+                </span>
+              </div>
+
+              <div className="panel__body">
+                <form
+                  className="upload-limit"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void saveUploadLimit(
+                      Math.round(Number(uploadLimitDraft) * BYTES_PER_MIB),
+                    );
+                  }}
+                >
+                  <div className="field">
+                    <label className="field__label" htmlFor="upload-limit">
+                      <span>Largest file</span>
+                      <small>
+                        {MIN_UPLOAD_LIMIT_MIB} to {MAX_UPLOAD_LIMIT_MIB} MiB
+                      </small>
+                    </label>
+                    <div className="input-group">
+                      <input
+                        aria-describedby="upload-limit-hint"
+                        id="upload-limit"
+                        max={MAX_UPLOAD_LIMIT_MIB}
+                        min={MIN_UPLOAD_LIMIT_MIB}
+                        onChange={(event) => {
+                          setUploadLimitDraft(event.currentTarget.value);
+                        }}
+                        placeholder="Server default"
+                        required
+                        step="any"
+                        type="number"
+                        value={uploadLimitDraft}
+                      />
+                      <span>MiB</span>
+                    </div>
+                  </div>
+                  <p className="upload-limit__hint" id="upload-limit-hint">
+                    {uploadLimit.maxUploadBytes === null
+                      ? 'The server default applies now. '
+                      : null}
+                    Telegram bots cannot download files above 20 MB, whatever
+                    the limit is.
+                  </p>
+                  <div className="upload-limit__actions">
+                    <button
+                      className="button button--primary"
+                      disabled={actionInProgress}
+                      type="submit"
+                    >
+                      {busyAction === 'upload-limit'
+                        ? 'Saving…'
+                        : 'Save upload limit'}
+                    </button>
+                    {uploadLimit.maxUploadBytes === null ? null : (
+                      <button
+                        className="button button--secondary"
+                        disabled={actionInProgress}
+                        onClick={() => void saveUploadLimit(null)}
+                        type="button"
+                      >
+                        Use server default
+                      </button>
+                    )}
+                  </div>
+                </form>
               </div>
             </section>
 
@@ -1576,7 +1935,7 @@ export const AdminApp = ({
               </fieldset>
 
               <fieldset className="choice-group">
-                <legend>Photos that do not fit the screen</legend>
+                <legend>Photos and videos that do not fit the screen</legend>
                 {IMAGE_FIT_CHOICES.map(({ description, label, value }) => (
                   <label className="choice" key={value}>
                     <input

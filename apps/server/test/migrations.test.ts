@@ -86,8 +86,8 @@ describe('migrations', () => {
   });
 
   it('applies every migration on a fresh database', () => {
-    expect(migrate(database)).toEqual([1, 2, 3, 4, 5, 6, 7]);
-    expect(LATEST_SCHEMA_VERSION).toBe(7);
+    expect(migrate(database)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(LATEST_SCHEMA_VERSION).toBe(8);
   });
 
   it('is repeatable', () => {
@@ -100,7 +100,7 @@ describe('migrations', () => {
       .prepare('SELECT version FROM schema_migrations ORDER BY version')
       .all() as { version: number }[];
 
-    expect(rows.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(rows.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
   });
 
   it('seeds deterministic default gallery settings', () => {
@@ -151,6 +151,17 @@ describe('migrations', () => {
       videoSound: false,
       maxVideoDurationMs: 60000,
     });
+  });
+
+  it('leaves the upload limit of an existing gallery to the environment', () => {
+    migrate(database);
+    database.exec(`
+      ALTER TABLE gallery_settings DROP COLUMN max_upload_bytes;
+      DELETE FROM schema_migrations WHERE version = 8;
+    `);
+
+    expect(migrate(database)).toEqual([8]);
+    expect(createSettingsRepository(database).read().maxUploadBytes).toBeNull();
   });
 
   it('rejects an unknown image fit', () => {
@@ -206,7 +217,7 @@ describe('migrations', () => {
     insert.run({ ...version5Photo(2), sortOrder: 0, enabled: 0 });
     insert.run({ ...version5Photo(3), sortOrder: 1 });
 
-    expect(migrate(database)).toEqual([6, 7]);
+    expect(migrate(database)).toEqual([6, 7, 8]);
 
     const photo = (index: number) => ({
       ...version5Photo(index),

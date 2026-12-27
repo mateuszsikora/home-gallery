@@ -378,6 +378,7 @@ button:disabled {
 
 .layout__main {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   gap: var(--sp-4);
 }
@@ -791,8 +792,84 @@ button:disabled {
   font-variant-numeric: tabular-nums;
 }
 
+.media__play {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  width: 100%;
+  padding: 0;
+  place-items: center;
+}
+
+.media__play:focus-visible {
+  outline-offset: -2px;
+}
+
+.media__play svg {
+  width: 2rem;
+  height: 2rem;
+  padding: 0.45rem;
+  border-radius: 50%;
+  color: #fff;
+  background: rgb(22 24 21 / 68%);
+  transition: background-color 120ms ease;
+}
+
+.media__play:hover svg {
+  background: var(--accent);
+}
+
+.media__length {
+  position: absolute;
+  right: var(--sp-1);
+  bottom: var(--sp-1);
+  padding: 0.05rem 0.3rem;
+  border-radius: var(--r-sm);
+  color: #fff;
+  background: rgb(22 24 21 / 68%);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+/* A thumbnail is too small to watch, so the player takes a row of its own. */
+.media--playing .media__thumb {
+  aspect-ratio: auto;
+  grid-column: 1 / -1;
+  opacity: 1;
+}
+
+.media--playing .media__main {
+  grid-column: 1 / span 2;
+}
+
+.media__thumb video {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 60vh;
+  background: #000;
+  object-fit: contain;
+}
+
+.media__close {
+  position: absolute;
+  top: var(--sp-2);
+  right: var(--sp-2);
+}
+
 .media__main {
   min-width: 0;
+}
+
+.media__status {
+  margin-top: var(--sp-1);
+  font-size: var(--fs-sm);
+}
+
+.media__status--failed {
+  color: var(--danger);
 }
 
 .media__name {
@@ -997,6 +1074,23 @@ button:disabled {
   padding: 0 var(--sp-4) var(--sp-4);
 }
 
+.upload-limit {
+  display: grid;
+  gap: var(--sp-3);
+  max-width: 24rem;
+}
+
+.upload-limit__hint {
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+}
+
+.upload-limit__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
 .security {
   display: grid;
   gap: var(--sp-4);
@@ -1048,6 +1142,11 @@ button:disabled {
 
   .uploader .button {
     justify-content: center;
+  }
+
+  .file-picker__name {
+    overflow-wrap: anywhere;
+    white-space: normal;
   }
 
   .contributor,

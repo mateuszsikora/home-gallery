@@ -3,6 +3,7 @@
 import '@testing-library/jest-dom/vitest';
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -11,7 +12,7 @@ import {
   within,
 } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { HomeGalleryApiError } from '@home-gallery/api-client';
 import type {
@@ -53,6 +54,14 @@ const mediaRecord = (
 
 const firstMedia = mediaRecord(ids.first, 'summer.jpg', 0);
 const secondMedia = mediaRecord(ids.second, 'forest.png', 1, false);
+const video = (overrides: Partial<MediaRecord> = {}): MediaRecord => ({
+  ...mediaRecord(ids.second, 'beach.mov', 1),
+  storedFilename: `${ids.second}.mp4`,
+  mediaType: 'video',
+  mimeType: 'video/mp4',
+  durationMs: 74_200,
+  ...overrides,
+});
 const pendingContributor: TelegramContributor = {
   telegramUserId: '123456',
   status: 'pending',
@@ -76,6 +85,8 @@ const settings: AdminSettings = {
   imageFit: 'blur',
   videoSound: false,
   maxVideoDurationMs: 60000,
+  maxUploadBytes: null,
+  effectiveMaxUploadBytes: 25 * 1024 * 1024,
 };
 
 const authStatus = (
@@ -160,6 +171,8 @@ const createClientMocks = (
       deleteMedia,
       getAdminAuthStatus,
       getAdminSession,
+      getAdminMediaContentUrl: (id) =>
+        `http://api.test/api/media/${id}/content`,
       getAdminMediaThumbnailUrl: (id) =>
         `http://api.test/api/media/${id}/thumbnail`,
       getSettings,
@@ -217,8 +230,17 @@ const mediaCard = (filename: string): HTMLElement => {
   return card;
 };
 
+/** Submits a file the way the hidden file input and its form do. */
+const uploadFile = (file: File): void => {
+  const input = screen.getByLabelText('Add a photo or video');
+  fireEvent.change(input, { target: { files: [file] } });
+  fireEvent.submit(input.closest('form')!);
+};
+
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   window.sessionStorage.clear();
   window.localStorage.clear();
 });
@@ -481,13 +503,13 @@ describe('AdminApp', () => {
     );
 
     expect(
-      await screen.findByRole('heading', { name: 'No photos yet' }),
+      await screen.findByRole('heading', { name: 'No photos or videos yet' }),
     ).toBeVisible();
     expect(createClient).toHaveBeenCalledWith();
     expect(mocks.getAdminSession).toHaveBeenCalledOnce();
     expect(mocks.createAdminSession).not.toHaveBeenCalled();
     expect(window.sessionStorage.length).toBe(0);
-    expect(screen.getByText('0 photos')).toBeVisible();
+    expect(screen.getByText('0 items')).toBeVisible();
   });
 
   it('invalidates the server session before locking the studio', async () => {
@@ -531,7 +553,7 @@ describe('AdminApp', () => {
     const file = new File(['image bytes'], 'new-frame.jpg', {
       type: 'image/jpeg',
     });
-    const uploadInput = screen.getByLabelText('Add a photograph');
+    const uploadInput = screen.getByLabelText('Add a photo or video');
     fireEvent.change(uploadInput, { target: { files: [file] } });
     const uploadForm = uploadInput.closest('form');
 
@@ -564,8 +586,8 @@ describe('AdminApp', () => {
     );
     await openStudio(mocks.client);
 
-    expect(screen.queryByLabelText('Add a photograph')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Upload photo' })).toBeNull();
+    expect(screen.queryByLabelText('Add a photo or video')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Upload' })).toBeNull();
     expect(
       screen.getByText(/Browser uploads are disabled on this server/),
     ).toBeVisible();
@@ -589,7 +611,7 @@ describe('AdminApp', () => {
     );
     await openStudio(mocks.client);
 
-    const uploadInput = screen.getByLabelText('Add a photograph');
+    const uploadInput = screen.getByLabelText('Add a photo or video');
     fireEvent.change(uploadInput, {
       target: {
         files: [new File(['image bytes'], 'new-frame.jpg')],
@@ -607,7 +629,7 @@ describe('AdminApp', () => {
       'Browser uploads are disabled on this server.',
     );
     expect(screen.getByRole('heading', { name: 'Library' })).toBeVisible();
-    expect(screen.queryByLabelText('Add a photograph')).toBeNull();
+    expect(screen.queryByLabelText('Add a photo or video')).toBeNull();
   });
 
   it('keeps the uploader for a refusal that does not name the upload capability', async () => {
@@ -630,7 +652,7 @@ describe('AdminApp', () => {
     );
     await openStudio(mocks.client);
 
-    const uploadInput = screen.getByLabelText('Add a photograph');
+    const uploadInput = screen.getByLabelText('Add a photo or video');
     fireEvent.change(uploadInput, {
       target: { files: [new File(['image bytes'], 'new-frame.jpg')] },
     });
@@ -644,13 +666,13 @@ describe('AdminApp', () => {
 
     const alert = await screen.findByRole('alert');
 
-    expect(alert).toHaveTextContent('The image could not be uploaded.');
+    expect(alert).toHaveTextContent('The file could not be uploaded.');
     expect(alert).toHaveTextContent(
       'Cookie-authenticated mutations require x-home-gallery-csrf',
     );
     expect(alert).not.toHaveTextContent('Browser uploads are disabled');
-    expect(screen.getByLabelText('Add a photograph')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Upload photo' })).toBeVisible();
+    expect(screen.getByLabelText('Add a photo or video')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Upload' })).toBeVisible();
   });
 
   it('changes visibility and reorders media deterministically', async () => {
@@ -768,7 +790,7 @@ describe('AdminApp', () => {
     expect(
       await screen.findByText('summer.jpg was permanently deleted.'),
     ).toBeVisible();
-    expect(screen.getByText('0 photos')).toBeVisible();
+    expect(screen.getByText('0 items')).toBeVisible();
   });
 
   it('shows an empty contributor queue before anyone writes to the bot', async () => {
@@ -907,5 +929,322 @@ describe('AdminApp', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Fade is too long',
     );
+  });
+
+  describe('videos', () => {
+    const REFRESH_MS = 5_000;
+    const advance = (milliseconds: number): Promise<void> =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(milliseconds);
+      });
+
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      // jsdom has the element but not its playback.
+      vi.spyOn(HTMLMediaElement.prototype, 'load').mockReturnValue();
+      vi.spyOn(HTMLMediaElement.prototype, 'pause').mockReturnValue();
+    });
+
+    it('uploads a video, follows its conversion, and then stops refreshing', async () => {
+      const mocks = createClientMocks([]);
+      const processing = video({ status: 'processing' });
+      mocks.uploadMedia.mockResolvedValue(processing);
+      await openStudio(mocks.client);
+      expect(
+        screen.getByLabelText<HTMLInputElement>('Add a photo or video').accept,
+      ).toContain('video/mp4,video/quicktime');
+
+      await advance(REFRESH_MS * 2);
+      expect(mocks.listMedia).toHaveBeenCalledTimes(1);
+
+      mocks.listMedia.mockResolvedValue({
+        items: [processing],
+        nextCursor: null,
+      });
+      uploadFile(new File(['video'], 'beach.mov', { type: 'video/quicktime' }));
+
+      expect(
+        await screen.findByText(/conversion continues in the background/),
+      ).toBeVisible();
+      const card = within(mediaCard('beach.mov'));
+      expect(card.getByText(/Converting…/)).toBeVisible();
+      expect(card.queryByRole('img')).toBeNull();
+      expect(card.queryByRole('button', { name: /Play/ })).toBeNull();
+      expect(screen.getByText('1 item')).toBeVisible();
+
+      // Drafts in either settings form survive the refresh.
+      const slideDuration = screen.getByLabelText(/Time per photo/);
+      fireEvent.change(slideDuration, { target: { value: '42' } });
+      const limit = screen.getByLabelText(/Largest file/);
+      fireEvent.change(limit, { target: { value: '300' } });
+
+      await advance(REFRESH_MS);
+      expect(mocks.listMedia).toHaveBeenCalledTimes(2);
+      expect(card.getByText(/Converting…/)).toBeVisible();
+
+      mocks.listMedia.mockResolvedValue({ items: [video()], nextCursor: null });
+      await advance(REFRESH_MS);
+      expect(mocks.listMedia).toHaveBeenCalledTimes(3);
+      expect(
+        card.getByRole('img', { name: 'Preview of beach.mov' }),
+      ).toBeVisible();
+      expect(card.getByText('1:14')).toBeVisible();
+      expect(slideDuration).toHaveValue(42);
+      expect(limit).toHaveValue(300);
+      expect(mocks.getSettings).toHaveBeenCalledTimes(1);
+
+      await advance(REFRESH_MS * 3);
+      expect(mocks.listMedia).toHaveBeenCalledTimes(3);
+    });
+
+    it('keeps refreshing after a failed request and ends with the session', async () => {
+      const mocks = createClientMocks([video({ status: 'processing' })]);
+      await openStudio(mocks.client);
+
+      mocks.listMedia.mockRejectedValueOnce(new TypeError('offline'));
+      await advance(REFRESH_MS);
+      expect(screen.queryByRole('alert')).toBeNull();
+
+      mocks.listMedia.mockRejectedValueOnce(
+        new HomeGalleryApiError(401, 'Session expired'),
+      );
+      await advance(REFRESH_MS);
+      expect(mocks.listMedia).toHaveBeenCalledTimes(3);
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Your session expired',
+      );
+
+      await advance(REFRESH_MS * 2);
+      expect(mocks.listMedia).toHaveBeenCalledTimes(3);
+    });
+
+    it('drops a list that was requested before a deletion', async () => {
+      const processing = video({ status: 'processing' });
+      const mocks = createClientMocks([firstMedia, processing]);
+      await openStudio(mocks.client);
+
+      let answer: (page: unknown) => void = () => undefined;
+      mocks.listMedia.mockReturnValueOnce(
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+      );
+      await advance(REFRESH_MS);
+
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Delete summer.jpg' }),
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Delete photo' }));
+      await screen.findByText('summer.jpg was permanently deleted.');
+      await act(async () => {
+        answer({ items: [firstMedia, processing], nextCursor: null });
+      });
+
+      expect(screen.queryByRole('heading', { name: 'summer.jpg' })).toBeNull();
+    });
+
+    it('loads the preview of a finished video despite an earlier failure', async () => {
+      const processing = video({ status: 'processing' });
+      const mocks = createClientMocks([
+        video(),
+        { ...processing, id: ids.first, originalFilename: 'other.mov' },
+      ]);
+      await openStudio(mocks.client);
+      const card = within(mediaCard('beach.mov'));
+      fireEvent.error(card.getByRole('img'));
+      expect(card.queryByRole('img')).toBeNull();
+
+      mocks.listMedia.mockResolvedValue({
+        items: [processing],
+        nextCursor: null,
+      });
+      await advance(REFRESH_MS);
+      mocks.listMedia.mockResolvedValue({ items: [video()], nextCursor: null });
+      await advance(REFRESH_MS);
+
+      expect(card.getByRole('img')).toBeVisible();
+    });
+
+    it.each([
+      ['unreadable', /could not be decoded/],
+      ['timeout', /stopped making progress/],
+      ['interrupted', /server stopped three times/],
+      ['internal', /Its log has the details/],
+    ] as const)(
+      'explains the failure code %s and allows deletion',
+      async (failureCode, message) => {
+        const mocks = createClientMocks([
+          video({ status: 'failed', failureCode }),
+        ]);
+        await openStudio(mocks.client);
+        const card = within(mediaCard('beach.mov'));
+
+        expect(card.getByText(message)).toBeVisible();
+        expect(card.queryByRole('img')).toBeNull();
+        expect(card.queryByRole('button', { name: /Play/ })).toBeNull();
+
+        fireEvent.click(card.getByRole('button', { name: 'Delete beach.mov' }));
+        expect(card.getByText('Delete this video?')).toBeVisible();
+        fireEvent.click(card.getByRole('button', { name: 'Delete video' }));
+
+        expect(
+          await screen.findByText('beach.mov was permanently deleted.'),
+        ).toBeVisible();
+        expect(mocks.deleteMedia).toHaveBeenCalledWith(ids.second);
+      },
+    );
+
+    it('loads a hidden video from the administration route only once played', async () => {
+      const mocks = createClientMocks([video({ enabled: false })]);
+      await openStudio(mocks.client);
+      const card = within(mediaCard('beach.mov'));
+      expect(document.querySelector('video')).toBeNull();
+
+      fireEvent.click(card.getByRole('button', { name: 'Play beach.mov' }));
+
+      const player = card.getByLabelText('Video beach.mov');
+      expect(player).toHaveAttribute(
+        'src',
+        `http://api.test/api/media/${ids.second}/content`,
+      );
+      expect(player).toHaveAttribute('controls');
+      expect(card.queryByRole('img')).toBeNull();
+
+      fireEvent.click(card.getByRole('button', { name: 'Close beach.mov' }));
+      expect(player).not.toHaveAttribute('src');
+      expect(card.getByRole('img')).toBeVisible();
+    });
+
+    it('returns to the still when playback fails', async () => {
+      const mocks = createClientMocks([video()]);
+      await openStudio(mocks.client);
+      const card = within(mediaCard('beach.mov'));
+
+      fireEvent.click(card.getByRole('button', { name: 'Play beach.mov' }));
+      fireEvent.error(card.getByLabelText('Video beach.mov'));
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'beach.mov could not be played.',
+      );
+      expect(card.getByRole('img')).toBeVisible();
+    });
+  });
+
+  describe('upload limit', () => {
+    const MIB = 1024 * 1024;
+
+    it('is saved apart from the playback settings and can be restored', async () => {
+      const user = userEvent.setup();
+      const mocks = createClientMocks([]);
+      mocks.getAdminAuthStatus.mockResolvedValue(
+        authStatus({ administrationUploadsEnabled: false }),
+      );
+      await openStudio(mocks.client);
+
+      // Also shown where browser uploads are disabled, as they are here.
+      const uploads = within(screen.getByRole('region', { name: 'Uploads' }));
+      const limit = uploads.getByLabelText(/Largest file/);
+      expect(uploads.getByText('Up to 25 MiB')).toBeVisible();
+      expect(limit).toHaveValue(null);
+      expect(
+        uploads.getByText(/Telegram bots cannot download files above 20 MB/),
+      ).toBeVisible();
+      expect(
+        uploads.queryByRole('button', { name: 'Use server default' }),
+      ).toBeNull();
+
+      await user.click(
+        screen.getByRole('button', { name: 'Save playback settings' }),
+      );
+      await screen.findByText('Playback settings were saved.');
+      expect(mocks.updateSettings.mock.calls[0]?.[0]).not.toHaveProperty(
+        'maxUploadBytes',
+      );
+
+      const slideDuration = screen.getByLabelText(/Time per photo/);
+      fireEvent.change(slideDuration, { target: { value: '42' } });
+      mocks.updateSettings.mockResolvedValueOnce({
+        ...settings,
+        maxUploadBytes: 200 * MIB,
+        effectiveMaxUploadBytes: 200 * MIB,
+      });
+      await user.type(limit, '200');
+      await user.click(
+        uploads.getByRole('button', { name: 'Save upload limit' }),
+      );
+      expect(
+        await screen.findByText('Uploads can now be up to 200 MiB.'),
+      ).toBeVisible();
+      expect(mocks.updateSettings).toHaveBeenLastCalledWith({
+        maxUploadBytes: 200 * MIB,
+      });
+      expect(uploads.getByText('Up to 200 MiB')).toBeVisible();
+      expect(slideDuration).toHaveValue(42);
+
+      mocks.updateSettings.mockResolvedValueOnce(settings);
+      await user.click(
+        uploads.getByRole('button', { name: 'Use server default' }),
+      );
+      expect(await uploads.findByText('Up to 25 MiB')).toBeVisible();
+      expect(mocks.updateSettings).toHaveBeenLastCalledWith({
+        maxUploadBytes: null,
+      });
+      expect(limit).toHaveValue(null);
+    });
+
+    it.each(['', '0.5', '1025'])('refuses the limit "%s"', async (value) => {
+      const mocks = createClientMocks([]);
+      await openStudio(mocks.client);
+      const limit = screen.getByLabelText(/Largest file/);
+
+      fireEvent.change(limit, { target: { value } });
+      fireEvent.submit(limit.closest('form')!);
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'Enter an upload limit from 1 to 1024 MiB.',
+      );
+      expect(mocks.updateSettings).not.toHaveBeenCalled();
+    });
+
+    it('shows a server default below 1 MiB', async () => {
+      const mocks = createClientMocks([]);
+      mocks.getSettings.mockResolvedValue({
+        ...settings,
+        effectiveMaxUploadBytes: 1_024,
+      });
+      await openStudio(mocks.client);
+
+      expect(screen.getByText('Up to 1 KiB')).toBeVisible();
+    });
+
+    it.each([
+      [
+        'the server',
+        new HomeGalleryApiError(
+          413,
+          'The file exceeds the 1048576 byte limit',
+          {
+            error: {
+              code: 'payload_too_large',
+              message: 'The file exceeds the 1048576 byte limit',
+            },
+          },
+        ),
+        'beach.mov is too large. The file exceeds the 1048576 byte limit. You can change the limit under Uploads on this page.',
+      ],
+      [
+        'a proxy',
+        new HomeGalleryApiError(413, 'Home Gallery request failed (413)'),
+        'beach.mov is too large. You can change the limit under Uploads on this page.',
+      ],
+    ])('is named when %s refuses a file', async (_source, refusal, message) => {
+      const mocks = createClientMocks([]);
+      mocks.uploadMedia.mockRejectedValueOnce(refusal);
+      await openStudio(mocks.client);
+
+      uploadFile(new File(['video'], 'beach.mov'));
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(message);
+    });
   });
 });

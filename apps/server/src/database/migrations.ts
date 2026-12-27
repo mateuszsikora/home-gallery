@@ -193,6 +193,18 @@ const MIGRATIONS: readonly Migration[] = [
       `);
     },
   },
+  {
+    version: 8,
+    name: 'add_upload_limit_setting',
+    apply(database) {
+      // NULL, which passes the check, leaves the limit to the environment.
+      database.exec(`
+        ALTER TABLE gallery_settings
+          ADD COLUMN max_upload_bytes INTEGER
+            CHECK (max_upload_bytes BETWEEN 1048576 AND 1073741824);
+      `);
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS.reduce(

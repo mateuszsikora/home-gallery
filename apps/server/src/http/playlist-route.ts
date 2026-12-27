@@ -41,13 +41,23 @@ export const registerPlaylistRoute = (app: FastifyInstance): void => {
         ...(variants.length > 0 ? { variants } : {}),
       });
     }
-    const { videoSound, maxVideoDurationMs, ...settings } =
-      app.settingsRepository.read();
+    const stored = app.settingsRepository.read();
     const playlist: PlaylistResponse = {
       items,
-      settings,
+      // Listed one by one, so that a new administrative setting stays private.
+      settings: {
+        slideDurationMs: stored.slideDurationMs,
+        fadeDurationMs: stored.fadeDurationMs,
+        playbackMode: stored.playbackMode,
+        imageFit: stored.imageFit,
+      },
       ...(includeVideo
-        ? { video: { sound: videoSound, maxDurationMs: maxVideoDurationMs } }
+        ? {
+            video: {
+              sound: stored.videoSound,
+              maxDurationMs: stored.maxVideoDurationMs,
+            },
+          }
         : {}),
     };
 

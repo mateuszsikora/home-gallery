@@ -193,6 +193,9 @@ describe('playlist and settings contracts', () => {
       }).success,
     ).toBe(false);
     expect(gallerySettingsUpdateInputSchema.safeParse({}).success).toBe(false);
+    expect(
+      gallerySettingsUpdateInputSchema.parse({ maxUploadBytes: null }),
+    ).toEqual({ maxUploadBytes: null });
   });
 });
 

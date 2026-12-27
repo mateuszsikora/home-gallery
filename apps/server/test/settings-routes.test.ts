@@ -6,7 +6,9 @@ import {
   DEFAULT_GALLERY_SETTINGS,
   IMAGE_FIT_MODES,
   MAX_SLIDE_DURATION_MS,
+  MAX_UPLOAD_LIMIT_BYTES,
   MIN_SLIDE_DURATION_MS,
+  MIN_UPLOAD_LIMIT_BYTES,
 } from '@home-gallery/shared-types';
 import type {
   FastifyInstance,
@@ -23,6 +25,12 @@ import {
   createTestConfig,
   removeTemporaryDataDirectory,
 } from './helpers.js';
+
+/** The settings of a new installation, as the route reports them. */
+const DEFAULT_RESPONSE = {
+  ...DEFAULT_ADMIN_SETTINGS,
+  effectiveMaxUploadBytes: createTestConfig('').maxUploadBytes,
+};
 
 describe('gallery settings routes', () => {
   let dataDirectory: string;
@@ -55,11 +63,16 @@ describe('gallery settings routes', () => {
     return app.inject(options);
   };
 
-  it('exposes saved video settings only in the opt-in playlist block', async () => {
+  it('exposes saved video settings only in the opt-in playlist block, and the upload limit nowhere', async () => {
     for (const maxVideoDurationMs of [5000, 600000, 120000]) {
       expect(
-        (await patchSettings({ videoSound: true, maxVideoDurationMs }))
-          .statusCode,
+        (
+          await patchSettings({
+            videoSound: true,
+            maxVideoDurationMs,
+            maxUploadBytes: MAX_UPLOAD_LIMIT_BYTES,
+          })
+        ).statusCode,
       ).toBe(200);
     }
     for (const query of ['', '?include=video']) {
@@ -83,6 +96,61 @@ describe('gallery settings routes', () => {
     expect((await patchSettings(input)).statusCode).toBe(422);
   });
 
+  it('stores an upload limit and restores the default of the environment', async () => {
+    for (const maxUploadBytes of [
+      MIN_UPLOAD_LIMIT_BYTES,
+      MAX_UPLOAD_LIMIT_BYTES,
+    ]) {
+      const response = await patchSettings({ maxUploadBytes });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({
+        ...DEFAULT_RESPONSE,
+        maxUploadBytes,
+        effectiveMaxUploadBytes: maxUploadBytes,
+      });
+    }
+
+    const restored = await patchSettings({ maxUploadBytes: null });
+
+    expect(restored.statusCode).toBe(200);
+    expect(restored.json()).toEqual(DEFAULT_RESPONSE);
+  });
+
+  it.each([
+    { maxUploadBytes: MIN_UPLOAD_LIMIT_BYTES - 1 },
+    { maxUploadBytes: MAX_UPLOAD_LIMIT_BYTES + 1 },
+    { maxUploadBytes: MIN_UPLOAD_LIMIT_BYTES + 0.5 },
+    { maxUploadBytes: String(MIN_UPLOAD_LIMIT_BYTES) },
+    { effectiveMaxUploadBytes: MIN_UPLOAD_LIMIT_BYTES },
+  ])('refuses the upload limit %j', async (input) => {
+    expect((await patchSettings(input)).statusCode).toBe(422);
+    expect(app.settingsRepository.read()).toEqual(DEFAULT_ADMIN_SETTINGS);
+  });
+
+  it('reports an environment limit below what can be stored', async () => {
+    await app.close();
+    app = await createApp(
+      createTestConfig(dataDirectory, { maxUploadBytes: 1_024 }),
+    );
+    sessionCookie = await createTestAdminSession(app);
+
+    const read = await app.inject({
+      method: 'GET',
+      url: API_ROUTES.settings,
+      headers: { cookie: sessionCookie },
+    });
+    const updated = await patchSettings({ slideDurationMs: 12_000 });
+
+    for (const response of [read, updated]) {
+      expect(response.statusCode).toBe(200);
+      expect(adminSettingsSchema.parse(response.json())).toMatchObject({
+        maxUploadBytes: null,
+        effectiveMaxUploadBytes: 1_024,
+      });
+    }
+  });
+
   it('returns the seeded defaults', async () => {
     const response = await app.inject({
       method: 'GET',
@@ -93,7 +161,7 @@ describe('gallery settings routes', () => {
     expect(response.statusCode).toBe(200);
     expect(response.headers['cache-control']).toBe('no-store');
     expect(adminSettingsSchema.parse(response.json())).toEqual(
-      DEFAULT_ADMIN_SETTINGS,
+      DEFAULT_RESPONSE,
     );
   });
 
@@ -102,7 +170,7 @@ describe('gallery settings routes', () => {
 
     expect(response.statusCode).toBe(200);
     expect(adminSettingsSchema.parse(response.json())).toEqual({
-      ...DEFAULT_ADMIN_SETTINGS,
+      ...DEFAULT_RESPONSE,
       slideDurationMs: 12_000,
     });
     expect(app.settingsRepository.read().fadeDurationMs).toBe(

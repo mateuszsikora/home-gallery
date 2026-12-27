@@ -52,6 +52,15 @@ describe('settings repository', () => {
     expect(repository.read()).toEqual(DEFAULT_ADMIN_SETTINGS);
   });
 
+  it('stores an upload limit until it is cleared', () => {
+    repository.update({ maxUploadBytes: 2 * 1024 * 1024 });
+    repository.update({ playbackMode: 'shuffle' });
+    expect(repository.read().maxUploadBytes).toBe(2 * 1024 * 1024);
+
+    repository.update({ maxUploadBytes: null });
+    expect(repository.read().maxUploadBytes).toBeNull();
+  });
+
   it('reports a missing settings row instead of inventing defaults', () => {
     database.prepare('DELETE FROM gallery_settings').run();
 

@@ -542,11 +542,55 @@ describe('POST /api/media', () => {
     });
 
     expect(response.statusCode).toBe(413);
-    expect(apiErrorBodySchema.parse(response.json()).error.code).toBe(
-      'payload_too_large',
-    );
+    expect(apiErrorBodySchema.parse(response.json()).error).toEqual({
+      code: 'payload_too_large',
+      message: 'The uploaded file exceeds the 50 byte limit',
+    });
     await expectEmptyStorage();
   });
+
+  it('applies a changed limit to photos and videos without a restart', async () => {
+    const mebibyte = 1024 * 1024;
+    vi.spyOn(converter, 'convertVideo').mockRejectedValue(new Error('no'));
+    // Bytes after the end of a PNG, and a `free` atom after the movie, make a
+    // file larger without changing what it shows.
+    const padding = Buffer.alloc(mebibyte);
+    const freeAtom = Buffer.alloc(mebibyte);
+    freeAtom.writeUInt32BE(freeAtom.length);
+    freeAtom.write('free', 4, 'latin1');
+    const files = [
+      { bytes: Buffer.concat([await createImage(), padding]), accepted: 201 },
+      {
+        bytes: Buffer.concat([await createShortTestClip(), freeAtom]),
+        accepted: 202,
+      },
+    ];
+
+    await app.close();
+    app = await createApp(
+      createTestConfig(dataDirectory, { maxUploadBytes: 3 * mebibyte }),
+    );
+
+    for (const { bytes, accepted } of files) {
+      app.settingsRepository.update({ maxUploadBytes: mebibyte });
+      const refused = await upload(validFields(), { bytes });
+      expect(refused.statusCode).toBe(413);
+      expect(refused.json().error.message).toContain(`${mebibyte} byte limit`);
+
+      app.settingsRepository.update({ maxUploadBytes: 2 * mebibyte });
+      expect((await upload(validFields(), { bytes })).statusCode).toBe(
+        accepted,
+      );
+
+      // Above the stored limit, so only the restored default accepts it.
+      const larger = { bytes: Buffer.concat([bytes, freeAtom]) };
+      expect((await upload(validFields(), larger)).statusCode).toBe(413);
+      app.settingsRepository.update({ maxUploadBytes: null });
+      expect((await upload(validFields(), larger)).statusCode).toBe(accepted);
+    }
+
+    expect(await readdir(app.mediaStorage.temporaryDirectory)).toEqual([]);
+  }, 60_000);
 
   it("streams files larger than Fastify's default one-megabyte body limit", async () => {
     const width = 640;

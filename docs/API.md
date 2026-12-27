@@ -198,7 +198,7 @@ Refused files are answered as follows, and the message names the reason so that 
 
 | Status | Code                     | Cause                                                                                       |
 | ------ | ------------------------ | ------------------------------------------------------------------------------------------- |
-| `413`  | `payload_too_large`      | Larger than `HOME_GALLERY_MAX_UPLOAD_BYTES`                                                 |
+| `413`  | `payload_too_large`      | Larger than the upload limit in force, which the message names; see [Settings](#settings)   |
 | `415`  | `unsupported_media_type` | An image format, video format, or codec the server does not accept, or a file without video |
 | `422`  | `validation_failed`      | An unreadable file, a video that is too long, or a frame that is too large                  |
 
@@ -373,7 +373,7 @@ Only `telegramUserId` is required, and the caller cannot propose a status. The r
 
 ### Settings
 
-`GET /api/settings` returns all six settings. Only the first four appear in the public playlist’s `settings` object. `PATCH /api/settings` accepts at least one of these fields:
+`GET /api/settings` returns every setting. Only the first four appear in the public playlist’s `settings` object. `PATCH /api/settings` accepts at least one of these fields:
 
 ```json
 {
@@ -382,11 +382,14 @@ Only `telegramUserId` is required, and the caller cannot propose a status. The r
   "playbackMode": "shuffle",
   "imageFit": "blur",
   "videoSound": false,
-  "maxVideoDurationMs": 60000
+  "maxVideoDurationMs": 60000,
+  "maxUploadBytes": 209715200
 }
 ```
 
 `videoSound` is a boolean and defaults to `false`. `maxVideoDurationMs` is an integer from 5,000 to 600,000 milliseconds inclusive and defaults to 60,000. The limit affects playback only. Increasing it lets the gallery play more of an existing video without another upload.
+
+`maxUploadBytes` limits the size of every uploaded photo and video, whichever client sends it. It is an integer from 1,048,576 (1 MiB) to 1,073,741,824 (1 GiB), or `null`, the default, to use `HOME_GALLERY_MAX_UPLOAD_BYTES`. A change applies to the next upload, without a restart. Both `GET` and `PATCH` also return the read-only `effectiveMaxUploadBytes`, the limit now in force. It can be below 1 MiB, because the environment variable accepts values from 1,024 bytes. The public playlist contains neither field.
 
 Slide duration must be between 1,000 and 3,600,000 milliseconds. Fade duration must be between 0 and 10,000 milliseconds. Playback mode is `sequential` or `shuffle`.
 

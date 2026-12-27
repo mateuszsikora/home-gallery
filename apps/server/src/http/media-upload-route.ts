@@ -38,6 +38,7 @@ import {
   createRequestRateLimitHook,
   FixedWindowRateLimiter,
 } from './rate-limit.js';
+import { effectiveMaxUploadBytes } from './upload-limit.js';
 
 const FILE_FIELD_NAME = 'file';
 
@@ -56,6 +57,7 @@ const validationError = (
 const saveFilePart = async (
   app: FastifyInstance,
   part: MultipartFile,
+  maxBytes: number,
 ): Promise<TemporaryMediaFile> => {
   const temporary = await app.mediaStorage.createTemporaryFile();
 
@@ -68,7 +70,7 @@ const saveFilePart = async (
     if (part.file.truncated) {
       throw new ApiError(
         'payload_too_large',
-        `The uploaded file exceeds the ${app.config.maxUploadBytes} byte limit`,
+        `The uploaded file exceeds the ${maxBytes} byte limit`,
       );
     }
 
@@ -84,10 +86,13 @@ const parseUpload = async (
   request: FastifyRequest,
 ): Promise<ParsedUpload> => {
   const fields: Record<string, unknown> = {};
+  const maxBytes = effectiveMaxUploadBytes(app);
   let uploadedFile: TemporaryMediaFile | undefined;
 
   try {
-    for await (const part of request.parts()) {
+    for await (const part of request.parts({
+      limits: { fileSize: maxBytes },
+    })) {
       if (part.type === 'file') {
         if (part.fieldname !== FILE_FIELD_NAME || uploadedFile !== undefined) {
           part.file.resume();
@@ -98,7 +103,7 @@ const parseUpload = async (
           );
         }
 
-        uploadedFile = await saveFilePart(app, part);
+        uploadedFile = await saveFilePart(app, part, maxBytes);
         continue;
       }
 

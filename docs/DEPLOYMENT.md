@@ -28,7 +28,7 @@ Replace every placeholder in `.env`:
 
 - generate a `HOME_GALLERY_INGESTION_TOKEN` value with `openssl rand -hex 32`;
 - set the token returned by BotFather as `HOME_GALLERY_TELEGRAM_BOT_TOKEN`;
-- keep `HOME_GALLERY_TELEGRAM_MAX_DOWNLOAD_BYTES` at or below `HOME_GALLERY_MAX_UPLOAD_BYTES` so the bot rejects oversized responses before buffering them for upload;
+- keep `HOME_GALLERY_TELEGRAM_MAX_DOWNLOAD_BYTES` at or below the [upload size limit](#upload-size-limit) so the bot rejects oversized responses before buffering them for upload;
 - keep the default host ports or choose unused alternatives;
 - use an absolute `HOME_GALLERY_BACKUP_DIR` on production hosts.
 
@@ -80,6 +80,12 @@ docker compose --project-name OTHER_PROJECT ps
 ```
 
 The other project's output must remain unchanged, and Home Gallery must bind only its own configured ports.
+
+## Upload size limit
+
+One limit applies to every photo and video, whether it comes from the administration application, Telegram, or another client. `HOME_GALLERY_MAX_UPLOAD_BYTES` sets the default, 25 MiB unless you change it. Many phone videos are larger, so raise the limit before you upload them: open **Uploads** in the administration application and save a value from 1 to 1024 MiB. It overrides the environment variable, applies to the next upload, and needs no restart. **Use server default** removes it again.
+
+Telegram bots cannot download files above 20 MB, whatever the limit is. The bundled web proxy refuses requests above 1 GiB. If you put another reverse proxy in front of it, that proxy must accept requests as large as your limit.
 
 ## Video on a kiosk display
 
@@ -337,7 +343,7 @@ docker volume inspect home-gallery_home-gallery-data
 du -sh "$HOME/home-gallery/infra/backups"
 ```
 
-Reserve enough space for the live volume, at least one full local backup, temporary restore staging, container images, and normal filesystem headroom. A practical minimum is more than twice the measured live data size plus image storage; add alerting before the filesystem reaches 80% utilization. Adjust `HOME_GALLERY_MAX_STORED_FILES` and the upload limit to the host's budget.
+Reserve enough space for the live volume, at least one full local backup, temporary restore staging, container images, and normal filesystem headroom. A practical minimum is more than twice the measured live data size plus image storage; add alerting before the filesystem reaches 80% utilization. Adjust `HOME_GALLERY_MAX_STORED_FILES` and the [upload size limit](#upload-size-limit) to the host's budget.
 
 Routine checks should cover:
 
@@ -354,6 +360,7 @@ Routine checks should cover:
 - **The deploy script rejects `.env`:** run `chmod 600 .env`.
 - **The gallery or admin is unhealthy:** check the server health and the private `home-gallery` network first; both web health endpoints proxy the API. The web containers resolve `server` through Docker's DNS on every request, caching the answer for 10 seconds, so a server that came back on a new address is picked up without restarting them. They also set `ndots:1`, which makes Docker answer an unknown bare `server` itself instead of forwarding it to your LAN's DNS while the server container is absent. A web log may name the old `upstream` address for those few seconds after a move. If it keeps doing so, check the image with `docker exec <web-container> grep -n 'resolver 127.0.0.11' /etc/nginx/conf.d/default.conf`; no match means the image predates that behavior, so upgrade it.
 - **A web container exits at start with `HOME_GALLERY_WEB_BUNDLE must be gallery or admin`:** its Compose service does not say which bundle to serve. Use the repository's `docker-compose.yml`, or add the setting as described in [Upgrading to the two-image release](#upgrading-to-the-two-image-release).
+- **An upload is refused with `413`:** the file is above the [upload size limit](#upload-size-limit), and the message names the limit in force. A value saved in the administration application overrides `HOME_GALLERY_MAX_UPLOAD_BYTES`, so changing only the variable has no effect until you restore the server default there.
 - **A video never appears:** read its status in `GET /api/media`, and search the server log for `Could not convert a video`. One that is still `processing` waits for its turn or for a slow host; [VALIDATION.md](VALIDATION.md#video-conversion-time) shows how to measure yours.
 - **The server cannot write data:** inspect volume ownership and confirm the container still runs as UID/GID `1000`.
 - **The bot exits:** validate the BotFather token and the ingestion credential, then inspect bot logs.
