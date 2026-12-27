@@ -271,7 +271,7 @@ Always take a backup before upgrading. A future release may include a database m
 
 ### Upgrading to the release that stores videos
 
-- **Displays:** reload each display once after the upgrade to see videos. A gallery page that was open before keeps showing photos, including new ones, but no videos.
+- **Displays:** this release stores, converts, and serves videos, but its gallery does not play them yet; that comes with [issue #130](https://github.com/mateuszsikora/home-gallery/issues/130). Reload each display once after upgrading to a release that includes it. Until then, a gallery page keeps showing photos, including new ones, but no videos.
 - **Rollback:** an older image cannot read video records. Before you pin an older tag, delete every video in the administration application, or restore the backup made before the upgrade.
 - **Restarts and backups:** a conversion that is interrupted by a restart, an upgrade, or `backup.sh` starts over afterwards, as often as needed. Only a server that dies three times while converting the same video, for example because it runs out of memory, gives that video up.
 

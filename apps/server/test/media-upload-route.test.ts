@@ -677,6 +677,27 @@ describe('POST /api/media', () => {
       await expectEmptyStorage();
     });
 
+    it.each(['free', 'wide'])(
+      'accepts a QuickTime file that starts with a %s atom',
+      async (type) => {
+        vi.spyOn(converter, 'convertVideo').mockRejectedValue(new Error('no'));
+        // As old cameras wrote them. The atom keeps its size, so that the
+        // offsets in the index stay right.
+        const bytes = Buffer.from(clip);
+        expect(bytes.toString('latin1', 4, 8)).toBe('ftyp');
+        bytes.write(type, 4, 'latin1');
+
+        const response = await upload(validFields(), { bytes });
+
+        expect(response.statusCode).toBe(202);
+        expect(mediaRecordSchema.parse(response.json())).toMatchObject({
+          mediaType: 'video',
+          width: 320,
+          height: 180,
+        });
+      },
+    );
+
     it('refuses an unapproved contributor before probing the file', async () => {
       const identify = vi.spyOn(converter, 'identifyMediaBrand');
       const probe = vi.spyOn(converter, 'probeVideo');

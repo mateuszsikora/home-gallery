@@ -43,10 +43,16 @@ export interface ThumbnailBackfill {
   /** Resolves once every record was visited or the pass was stopped. */
   readonly finished: Promise<ThumbnailBackfillResult>;
   /**
-   * Asks the pass to stop and resolves once it has wound down, or once a short
-   * grace period expires. The pass reads no database after this is called, so
-   * the caller may close the connection as soon as this resolves even if the
-   * record in flight is still encoding.
+   * Kills a running ffmpeg and starts no further record. The one in flight may
+   * still read the database, because a request that the closing server has yet
+   * to finish can delete that record.
+   */
+  cancel(): void;
+  /**
+   * Cancels the pass and resolves once it has wound down, or once a short grace
+   * period expires. The pass reads no database after this resolves, so the
+   * caller may then close the connection even if the record in flight is still
+   * encoding.
    */
   stop(): Promise<void>;
 }
@@ -85,6 +91,8 @@ export const startThumbnailBackfill = (
   const { log, mediaRepository, mediaStorage } = options;
   const abort = new AbortController();
   let stopRequested = false;
+  /** Set once the caller may have closed the database. */
+  let abandoned = false;
   let created = 0;
   let failed = 0;
 
@@ -97,8 +105,8 @@ export const startThumbnailBackfill = (
       return 'skipped';
     }
 
-    // Re-checked after that await: an encode started now could not finish before
-    // the grace period, and reading the record is what `stop` promises not to do.
+    // Re-checked after that await: an encode started now might not finish before
+    // the grace period, and the database may already be closed.
     if (stopRequested || mediaRepository.findById(target.id) === undefined) {
       return 'skipped';
     }
@@ -117,6 +125,11 @@ export const startThumbnailBackfill = (
         );
       } else {
         await createThumbnail(source, temporary.path);
+      }
+
+      // Without the database nothing could tell whether the record still exists.
+      if (abandoned) {
+        return 'skipped';
       }
 
       await temporary.commit(filename);
@@ -139,11 +152,10 @@ export const startThumbnailBackfill = (
     }
 
     // A photo deleted while its thumbnail was being written would otherwise
-    // leave a derivative behind that nothing points at and nothing cleans. The
-    // encode above is the one step that can outlast the grace period, so this
-    // read is skipped once stopped: nothing deletes a photo while the server is
-    // closing, and the connection may already be gone.
-    if (!stopRequested && mediaRepository.findById(target.id) === undefined) {
+    // leave a derivative behind that nothing points at and nothing cleans. A
+    // closing server still finishes the deletions it has accepted, so only the
+    // end of the grace period, which comes after them, makes this unnecessary.
+    if (!abandoned && mediaRepository.findById(target.id) === undefined) {
       await mediaStorage.remove(filename);
       return 'skipped';
     }
@@ -238,12 +250,17 @@ export const startThumbnailBackfill = (
     })
     .then((stopped) => ({ created, failed, stopped }));
 
+  const cancel = (): void => {
+    stopRequested = true;
+    abort.abort();
+  };
+
   return {
     finished,
+    cancel,
 
     stop: async () => {
-      stopRequested = true;
-      abort.abort();
+      cancel();
 
       await new Promise<void>((resolve) => {
         const grace = setTimeout(() => {
@@ -258,6 +275,8 @@ export const startThumbnailBackfill = (
           resolve();
         });
       });
+
+      abandoned = true;
     },
   };
 };

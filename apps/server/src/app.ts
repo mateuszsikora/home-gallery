@@ -277,7 +277,8 @@ export const createApp = async (
     // three ordinary restarts would fail the video.
     app.addHook('preClose', async () => {
       app.openMediaResponses.destroyAll();
-      await Promise.all([videoWorker.stop(), thumbnailBackfill.stop()]);
+      thumbnailBackfill.cancel();
+      await videoWorker.stop();
     });
 
     // The backfill reads the database, so it has to stop before the connection

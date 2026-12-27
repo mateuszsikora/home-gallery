@@ -1,13 +1,17 @@
 import { writeFile } from 'node:fs/promises';
+import type { ServerResponse } from 'node:http';
+import { connect, type AddressInfo } from 'node:net';
+import type { Readable } from 'node:stream';
 
 import { API_ROUTES, apiErrorBodySchema } from '@home-gallery/shared-types';
 import type { FastifyInstance } from 'fastify';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createApp } from '../src/app.js';
 import type { CreateMediaInput } from '../src/database/media-repository.js';
 import { ADMIN_SESSION_COOKIE_NAME } from '../src/http/admin-session-routes.js';
 import { thumbnailFilename } from '../src/media/thumbnails.js';
+import type { OpenMediaFile } from '../src/storage/media-storage.js';
 import {
   createTemporaryDataDirectory,
   createTestAdminSession,
@@ -687,6 +691,44 @@ describe('ranges and videos', () => {
       headers: { 'if-none-match': String(response.headers.etag) },
     });
     expect(revalidated.statusCode).toBe(304);
+  });
+
+  it('lets go of a response whose client left before it started', async () => {
+    const { id } = await storeVideo();
+    let file: OpenMediaFile | undefined;
+    let stream: Readable | undefined;
+    let response: ServerResponse | undefined;
+    app.server.prependListener('request', (_request, raw: ServerResponse) => {
+      response = raw;
+    });
+    const openForRead = app.mediaStorage.openForRead;
+    vi.spyOn(app.mediaStorage, 'openForRead').mockImplementation(
+      async (filename) => {
+        client.destroy();
+        await vi.waitFor(() => expect(response?.closed).toBe(true));
+        file = await openForRead(filename);
+        return (
+          file && {
+            ...file,
+            stream: (range) => (stream = file!.stream(range)),
+          }
+        );
+      },
+    );
+    await app.listen({ host: '127.0.0.1', port: 0 });
+    const client = connect(
+      (app.server.address() as AddressInfo).port,
+      '127.0.0.1',
+    );
+    client.write(
+      `GET ${API_ROUTES.mediaContentById(id)} HTTP/1.1\r\nHost: gallery\r\n\r\n`,
+    );
+
+    // The file is closed, and shutdown finds nothing left to cut off.
+    await vi.waitFor(() => expect(stream?.closed).toBe(true));
+    const destroy = vi.spyOn(response!, 'destroy');
+    app.openMediaResponses.destroyAll();
+    expect(destroy).not.toHaveBeenCalled();
   });
 
   it('has no poster or display variant of the wrong kind', async () => {

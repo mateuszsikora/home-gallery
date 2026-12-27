@@ -12,6 +12,10 @@ export class OpenMediaResponses {
   #closing = false;
 
   track(response: ServerResponse): void {
+    // The client left while the file was being opened. Its `close` event has
+    // passed, so nothing would ever take the response out of the set again.
+    if (response.destroyed) return;
+
     // A request accepted just before shutdown may only get here after it.
     if (this.#closing) {
       response.destroy();

@@ -300,14 +300,21 @@ const IMAGE_BRAND = /^(?:hei[cxms]|hev[cxms]|mi[fa][12f]|msf1|avi[fs])$/u;
 const VIDEO_BRAND =
   /^(?:qt {2}|iso[m2-9a-c]|mp4[12v]|avc1|M4V.|3g[2egprs].|MSNV|dash)$/u;
 
+/**
+ * What a QuickTime file starts with if it has no `ftyp` box, which the format
+ * came to know only later. No image format has any of these in that place.
+ */
+const QUICKTIME_ATOM = /^(?:moov|mdat|wide|free|skip|pnot)$/u;
+
 /** More brands than any real file lists, and still a single small read. */
 const MAX_FTYP_BYTES = 1_024;
 
 /**
  * Tells a video from an image by the brands in the leading `ftyp` box. The file
- * name and the declared type come from the client and prove nothing. Returns
- * `undefined` for a file that has no such box, which most images do not, and
- * for brands of neither kind.
+ * name and the declared type come from the client and prove nothing. Old
+ * QuickTime files have no such box and are known by the atom they start with.
+ * Returns `undefined` for any other file without one, which most images are,
+ * and for brands of neither kind.
  */
 export const identifyMediaBrand = async (
   path: string,
@@ -318,9 +325,12 @@ export const identifyMediaBrand = async (
     const header = Buffer.alloc(MAX_FTYP_BYTES);
     const { bytesRead } = await handle.read(header, 0, MAX_FTYP_BYTES, 0);
 
-    if (bytesRead < 16 || header.toString('latin1', 4, 8) !== 'ftyp') {
-      return undefined;
-    }
+    if (bytesRead < 16) return undefined;
+
+    const type = header.toString('latin1', 4, 8);
+
+    if (QUICKTIME_ATOM.test(type)) return 'video';
+    if (type !== 'ftyp') return undefined;
 
     const end = Math.min(header.readUInt32BE(0), bytesRead);
     // The major brand, then the compatible ones after a version number.

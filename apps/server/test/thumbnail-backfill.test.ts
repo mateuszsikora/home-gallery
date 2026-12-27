@@ -1,4 +1,4 @@
-import { chmod, readFile, writeFile } from 'node:fs/promises';
+import { chmod, readdir, readFile, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 
 import { API_ROUTES } from '@home-gallery/shared-types';
@@ -8,11 +8,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createApp } from '../src/app.js';
 import { startThumbnailBackfill } from '../src/media/thumbnail-backfill.js';
+import * as thumbnails from '../src/media/thumbnails.js';
 import {
   THUMBNAIL_MAX_EDGE,
   thumbnailFilename,
 } from '../src/media/thumbnails.js';
 import {
+  adminMutationHeaders,
   createShortTestClip,
   createTemporaryDataDirectory,
   createTestAdminSession,
@@ -36,6 +38,7 @@ describe('administration thumbnail backfill', () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await app.close();
     await removeTemporaryDataDirectory(dataDirectory);
   });
@@ -265,6 +268,61 @@ describe('administration thumbnail backfill', () => {
       ).resolves.toBe(false);
     }
     expect(await app.mediaStorage.pruneTemporaryFiles()).toBe(0);
+  });
+
+  it('leaves no thumbnail of a photo deleted while the server closes', async () => {
+    const { record } = await storeTestImage(app);
+    const gate = () => {
+      let open = (): void => undefined;
+      const opened = new Promise<void>((resolve) => {
+        open = resolve;
+      });
+      return { open, opened };
+    };
+    const encode = gate();
+    const variants = gate();
+    const encoder = vi
+      .spyOn(thumbnails, 'createThumbnail')
+      .mockImplementation(async (_source, output) => {
+        await encode.opened;
+        await writeFile(output, 'a late thumbnail');
+      });
+    // An encode in flight, and a deletion that has got past its thumbnail.
+    await app.close();
+    app = await createApp(createTestConfig(dataDirectory));
+    const storage = app.mediaStorage;
+    const remove = storage.remove;
+    vi.spyOn(storage, 'remove').mockImplementation(async (filename) => {
+      if (filename.includes('.display-')) await variants.opened;
+      return remove(filename);
+    });
+    await vi.waitFor(() => expect(encoder).toHaveBeenCalled());
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+    const session = await createTestAdminSession(app);
+    const deletion = fetch(`${origin}${API_ROUTES.mediaById(record.id)}`, {
+      method: 'DELETE',
+      // An idle connection would keep the server from closing.
+      headers: { ...adminMutationHeaders(session), connection: 'close' },
+    });
+    await vi.waitFor(() =>
+      expect(storage.remove).toHaveBeenCalledWith(
+        expect.stringContaining('.display-'),
+      ),
+    );
+
+    const closing = app.close();
+    try {
+      await vi.waitFor(() => expect(app.server.listening).toBe(false), 4_000);
+      encode.open();
+      await app.thumbnailBackfill.finished;
+    } finally {
+      encode.open();
+      variants.open();
+    }
+
+    expect((await deletion).status).toBe(204);
+    await closing;
+    expect(await readdir(storage.mediaDirectory)).toEqual([]);
   });
 
   it('resolves stop on its own deadline when a record will not finish', async () => {
