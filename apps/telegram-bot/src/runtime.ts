@@ -3,8 +3,11 @@ import type { TelegramBotConfig } from '@home-gallery/config';
 import { Telegraf } from 'telegraf';
 import { message } from 'telegraf/filters';
 
+import { createConversionWatcher } from './conversion-watcher.js';
 import {
   createTelegramIngestionHandler,
+  type TelegramDocument,
+  type TelegramGateway,
   type TelegramMediaMessage,
   type TelegramUser,
 } from './ingestion.js';
@@ -43,6 +46,18 @@ const toSender = (from: {
   ...(from.username ? { username: from.username } : {}),
 });
 
+const toFile = (file: {
+  file_id: string;
+  file_name?: string | undefined;
+  mime_type?: string | undefined;
+  file_size?: number | undefined;
+}): TelegramDocument => ({
+  fileId: file.file_id,
+  ...(file.file_name ? { fileName: file.file_name } : {}),
+  ...(file.mime_type ? { mimeType: file.mime_type } : {}),
+  ...(file.file_size === undefined ? {} : { fileSize: file.file_size }),
+});
+
 export const createTelegramBot = (
   config: TelegramBotConfig,
   logger: BotLogger = createConsoleLogger(),
@@ -55,23 +70,34 @@ export const createTelegramBot = (
     handlerTimeout: config.requestTimeoutMs * 7 + 1_000,
   });
   const secrets = [config.botToken, config.ingestionToken];
-  const ingestionHandler = createTelegramIngestionHandler({
-    homeGalleryClient: createHomeGalleryClient({
-      baseUrl: config.apiUrl,
-      token: config.ingestionToken,
-      fetch: timeoutFetch(config.requestTimeoutMs),
-    }),
-    telegram: {
-      getFileLink: (fileId) => bot.telegram.getFileLink(fileId),
-      deleteMessage: async (chatId, messageId) => {
-        await bot.telegram.deleteMessage(chatId, messageId);
-      },
-      reply: async (chatId, messageId, text) => {
-        await bot.telegram.sendMessage(chatId, text, {
-          reply_parameters: { message_id: messageId },
-        });
-      },
+  const homeGalleryClient = createHomeGalleryClient({
+    baseUrl: config.apiUrl,
+    token: config.ingestionToken,
+    fetch: timeoutFetch(config.requestTimeoutMs),
+  });
+  const telegram: TelegramGateway = {
+    getFileLink: (fileId) => bot.telegram.getFileLink(fileId),
+    deleteMessage: async (chatId, messageId) => {
+      await bot.telegram.deleteMessage(chatId, messageId);
     },
+    reply: async (chatId, messageId, text) => {
+      const sent = await bot.telegram.sendMessage(chatId, text, {
+        reply_parameters: { message_id: messageId },
+      });
+      return sent.message_id;
+    },
+  };
+  const conversionWatcher = createConversionWatcher({
+    homeGalleryClient,
+    telegram,
+    logger,
+    requestTimeoutMs: config.requestTimeoutMs,
+    secrets,
+  });
+  const ingestionHandler = createTelegramIngestionHandler({
+    homeGalleryClient,
+    telegram,
+    conversionWatcher,
     fetch: timeoutFetch(config.requestTimeoutMs),
     logger,
     requestTimeoutMs: config.requestTimeoutMs,
@@ -95,34 +121,28 @@ export const createTelegramBot = (
     await ingestionHandler(incoming);
   });
 
-  bot.on(message('document'), async (context) => {
-    const document = context.message.document;
-    const incoming: TelegramMediaMessage = {
+  bot.on(message('video'), async (context) => {
+    const { video } = context.message;
+
+    await ingestionHandler({
       chatId: context.chat.id,
       messageId: context.message.message_id,
       from: toSender(context.from),
-      document: {
-        fileId: document.file_id,
-        ...(document.file_name ? { fileName: document.file_name } : {}),
-        ...(document.mime_type ? { mimeType: document.mime_type } : {}),
-        ...(document.file_size === undefined
-          ? {}
-          : { fileSize: document.file_size }),
-      },
-    };
-
-    await ingestionHandler(incoming);
+      video: { ...toFile(video), durationSeconds: video.duration },
+    });
   });
 
   // None of these carry media the gallery accepts, so they are passed on without
   // any: the handler registers the access request and answers with its current
-  // state, or with the accepted image types once the contributor is approved.
+  // state, or with the accepted types once the contributor is approved.
   // The kinds are listed one by one because a catch-all `message` handler would
   // also answer service messages, such as a pinned message or a new chat member.
+  // This has to come before the document handler: Telegram also sends a GIF as a
+  // document, often an MP4 one that would pass for a video there.
   bot.on(
     [
+      message('animation'),
       message('text'),
-      message('video'),
       message('video_note'),
       message('voice'),
       message('audio'),
@@ -137,6 +157,15 @@ export const createTelegramBot = (
     },
   );
 
+  bot.on(message('document'), async (context) => {
+    await ingestionHandler({
+      chatId: context.chat.id,
+      messageId: context.message.message_id,
+      from: toSender(context.from),
+      document: toFile(context.message.document),
+    });
+  });
+
   bot.catch((error, context) => {
     logger.error(
       {
@@ -149,12 +178,21 @@ export const createTelegramBot = (
 
   return {
     launch: async (onReady) => {
-      await bot.launch({ allowedUpdates: ['message'] }, () => {
-        onReady?.();
-        logger.info({}, 'Telegram bot started');
-      });
+      try {
+        await bot.launch({ allowedUpdates: ['message'] }, () => {
+          onReady?.();
+          logger.info({}, 'Telegram bot started');
+        });
+      } catch (error) {
+        // A watcher left running would keep a bot that no longer receives
+        // anything alive, and the container would not restart it.
+        conversionWatcher.stop();
+        throw error;
+      }
     },
     stop: (reason) => {
+      // First, because Telegraf throws when it is not polling yet.
+      conversionWatcher.stop();
       bot.stop(reason);
       logger.info(reason ? { reason } : {}, 'Telegram bot stopped');
     },

@@ -1,6 +1,12 @@
-import type { UploadMediaInput } from '@home-gallery/api-client';
 import {
+  HomeGalleryApiError,
+  type UploadMediaInput,
+} from '@home-gallery/api-client';
+import {
+  createApiErrorBody,
   SUPPORTED_UPLOAD_MIME_TYPES,
+  SUPPORTED_VIDEO_UPLOAD_MIME_TYPES,
+  type ApiErrorCode,
   type MediaRecord,
   type TelegramContributor,
   type TelegramContributorStatus,
@@ -11,6 +17,7 @@ import {
   createTelegramIngestionHandler,
   type TelegramGateway,
   type TelegramMediaMessage,
+  type TelegramVideo,
 } from '../src/ingestion.js';
 import type { BotLogger, LogFields } from '../src/logger.js';
 
@@ -29,6 +36,16 @@ const MEDIA_RECORD: MediaRecord = {
   sortOrder: 0,
   width: 1600,
   height: 900,
+};
+
+const VIDEO_RECORD: MediaRecord = {
+  ...MEDIA_RECORD,
+  storedFilename: `${MEDIA_RECORD.id}.mp4`,
+  originalFilename: 'telegram-video-42.mp4',
+  mediaType: 'video',
+  mimeType: 'video/mp4',
+  status: 'processing',
+  durationMs: 3_000,
 };
 
 const CONTRIBUTOR: TelegramContributor = {
@@ -71,6 +88,20 @@ const jpegDocument = (fileSize?: number): TelegramMediaMessage => ({
   },
 });
 
+const videoMessage = (
+  video: Partial<TelegramVideo> = {},
+): TelegramMediaMessage => ({
+  chatId: PHOTO_MESSAGE.chatId,
+  messageId: PHOTO_MESSAGE.messageId,
+  from: PHOTO_MESSAGE.from,
+  video: {
+    fileId: 'video-file',
+    mimeType: 'video/mp4',
+    durationSeconds: 3,
+    ...video,
+  },
+});
+
 interface LogEntry {
   level: 'error' | 'info' | 'warn';
   fields: LogFields;
@@ -101,7 +132,13 @@ const createHarness = (
   });
   const reply = vi.fn(async () => {
     calls.push('reply');
+    return 43;
   });
+  const conversionWatcher = {
+    watch: vi.fn(() => {
+      calls.push('watch');
+    }),
+  };
   const telegram: TelegramGateway = { getFileLink, deleteMessage, reply };
   const fetchMock = vi.fn(async () => {
     calls.push('download');
@@ -116,6 +153,7 @@ const createHarness = (
   const handler = createTelegramIngestionHandler({
     homeGalleryClient: { registerTelegramContributor, uploadMedia },
     telegram,
+    conversionWatcher,
     fetch: fetchMock as unknown as typeof globalThis.fetch,
     logger,
     requestTimeoutMs: 100,
@@ -133,6 +171,7 @@ const createHarness = (
     fetchMock,
     logger,
     telegram,
+    conversionWatcher,
     handler,
   };
 };
@@ -433,6 +472,7 @@ describe('Telegram media ingestion', () => {
         uploadMedia: harness.uploadMedia,
       },
       telegram: harness.telegram,
+      conversionWatcher: harness.conversionWatcher,
       fetch: harness.fetchMock as unknown as typeof globalThis.fetch,
       logger: harness.logger,
       requestTimeoutMs: 1_000,
@@ -460,6 +500,7 @@ describe('Telegram media ingestion', () => {
         uploadMedia: harness.uploadMedia,
       },
       telegram: harness.telegram,
+      conversionWatcher: harness.conversionWatcher,
       fetch: harness.fetchMock as unknown as typeof globalThis.fetch,
       logger: harness.logger,
       requestTimeoutMs: 1_000,
@@ -488,6 +529,7 @@ describe('Telegram media ingestion', () => {
         uploadMedia: harness.uploadMedia,
       },
       telegram: harness.telegram,
+      conversionWatcher: harness.conversionWatcher,
       fetch: harness.fetchMock as unknown as typeof globalThis.fetch,
       logger: harness.logger,
       requestTimeoutMs: 100,
@@ -535,5 +577,173 @@ describe('Telegram media ingestion', () => {
         }),
       }),
     );
+  });
+});
+
+describe('Telegram video ingestion', () => {
+  it('uploads a video, says so once, and leaves the message to the watcher', async () => {
+    const harness = createHarness();
+    harness.uploadMedia.mockResolvedValueOnce(VIDEO_RECORD);
+
+    await expect(harness.handler(videoMessage())).resolves.toBe('processing');
+
+    expect(harness.uploadMedia.mock.calls[0]?.[0]).toMatchObject({
+      originalFilename: 'telegram-video-42.mp4',
+      source: 'telegram',
+      sourceId: '123',
+      authorName: 'Ada Lovelace',
+    });
+    expect(harness.uploadMedia.mock.calls[0]?.[0].file.type).toBe('video/mp4');
+    expect(harness.reply).toHaveBeenCalledExactlyOnceWith(
+      PHOTO_MESSAGE.chatId,
+      42,
+      expect.stringContaining('being processed'),
+    );
+    expect(harness.conversionWatcher.watch).toHaveBeenCalledExactlyOnceWith({
+      mediaId: VIDEO_RECORD.id,
+      chatId: PHOTO_MESSAGE.chatId,
+      messageId: 42,
+      processingReplyId: 43,
+    });
+    expect(harness.deleteMessage).not.toHaveBeenCalled();
+  });
+
+  it('watches a video even when the processing reply cannot be sent', async () => {
+    const harness = createHarness();
+    harness.uploadMedia.mockResolvedValueOnce(VIDEO_RECORD);
+    harness.reply.mockRejectedValueOnce(new Error('unavailable'));
+
+    await expect(harness.handler(videoMessage())).resolves.toBe('processing');
+
+    expect(harness.reply).toHaveBeenCalledOnce();
+    expect(harness.conversionWatcher.watch).toHaveBeenCalledExactlyOnceWith({
+      mediaId: VIDEO_RECORD.id,
+      chatId: PHOTO_MESSAGE.chatId,
+      messageId: 42,
+    });
+  });
+
+  it.each(SUPPORTED_VIDEO_UPLOAD_MIME_TYPES)(
+    'accepts a %s document and names one without a filename',
+    async (mimeType) => {
+      const harness = createHarness();
+      harness.uploadMedia.mockResolvedValueOnce(VIDEO_RECORD);
+
+      await expect(
+        harness.handler({
+          ...jpegDocument(),
+          document: { fileId: 'clip', mimeType },
+        }),
+      ).resolves.toBe('processing');
+
+      const upload = harness.uploadMedia.mock.calls[0]?.[0];
+      expect(upload?.file.type).toBe(mimeType);
+      expect(upload?.originalFilename).toBe(
+        `telegram-document-42.${mimeType === 'video/mp4' ? 'mp4' : 'mov'}`,
+      );
+    },
+  );
+
+  it('leaves the type of a native video to the server', async () => {
+    const harness = createHarness();
+    harness.uploadMedia.mockResolvedValueOnce(VIDEO_RECORD);
+
+    await expect(
+      harness.handler(
+        videoMessage({ mimeType: 'video/x-matroska', fileName: 'clip.mkv' }),
+      ),
+    ).resolves.toBe('processing');
+
+    expect(harness.uploadMedia.mock.calls[0]?.[0].originalFilename).toBe(
+      'clip.mkv',
+    );
+  });
+
+  it.each([
+    ['too-large', { fileSize: 21 * 1024 * 1024 }, /too large.* 20 MB\.$/],
+    ['too-long', { durationSeconds: 11 * 60 }, /too long.* 10 minutes\.$/],
+    ['too-long', { durationSeconds: 601 }, /too long.* 10 minutes\.$/],
+  ] as const)(
+    'refuses a video as %s without a download: %o',
+    async (result, video, text) => {
+      const harness = createHarness('approved', 25 * 1024 * 1024);
+
+      await expect(harness.handler(videoMessage(video))).resolves.toBe(result);
+
+      expect(harness.calls).toEqual(['register', 'reply']);
+      expect(harness.reply).toHaveBeenCalledExactlyOnceWith(
+        PHOTO_MESSAGE.chatId,
+        42,
+        expect.stringMatching(text),
+      );
+    },
+  );
+
+  it('downloads a video of exactly ten minutes', async () => {
+    const harness = createHarness();
+    harness.uploadMedia.mockResolvedValueOnce(VIDEO_RECORD);
+
+    await expect(
+      harness.handler(videoMessage({ durationSeconds: 600 })),
+    ).resolves.toBe('processing');
+  });
+
+  const refusal = (status: number, code: ApiErrorCode, text: string) =>
+    new HomeGalleryApiError(status, text, createApiErrorBody(code, text));
+
+  it.each([
+    [
+      refusal(413, 'payload_too_large', 'The uploaded file exceeds the limit'),
+      'This video is larger than the gallery accepts. Your original message was kept; send a shorter or smaller copy.',
+    ],
+    [
+      refusal(
+        415,
+        'unsupported_media_type',
+        'The AV1 video format is not supported; use H.264, HEVC, or MPEG-4',
+      ),
+      'The gallery did not accept this video: The AV1 video format is not supported; use H.264, HEVC, or MPEG-4. Your original message was kept.',
+    ],
+    [
+      refusal(
+        422,
+        'validation_failed',
+        'The video is larger than 4096 pixels on one side',
+      ),
+      'The gallery did not accept this video: The video is larger than 4096 pixels on one side. Your original message was kept.',
+    ],
+  ])('explains a refusal by the server: %s', async (error, text) => {
+    const harness = createHarness();
+    harness.uploadMedia.mockRejectedValueOnce(error);
+
+    await expect(harness.handler(videoMessage())).resolves.toBe('refused');
+
+    expect(harness.reply).toHaveBeenCalledExactlyOnceWith(
+      PHOTO_MESSAGE.chatId,
+      42,
+      text,
+    );
+    expect(harness.deleteMessage).not.toHaveBeenCalled();
+    expect(harness.conversionWatcher.watch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a video after a server error', videoMessage(), 500],
+    ['a video refused without a reason', videoMessage(), 415],
+    ['a refused photo', PHOTO_MESSAGE, 413],
+  ])('gives the general failure reply for %s', async (_name, message, code) => {
+    const harness = createHarness();
+    harness.uploadMedia.mockRejectedValueOnce(
+      new HomeGalleryApiError(code, `Home Gallery request failed (${code})`),
+    );
+
+    await expect(harness.handler(message)).resolves.toBe('failed');
+
+    expect(harness.reply).toHaveBeenCalledExactlyOnceWith(
+      PHOTO_MESSAGE.chatId,
+      42,
+      'The upload failed. Your original message was kept so it can be retried.',
+    );
+    expect(harness.deleteMessage).not.toHaveBeenCalled();
   });
 });

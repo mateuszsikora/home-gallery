@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/mateuszsikora/home-gallery/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mateuszsikora/home-gallery/actions/workflows/ci.yml)
 
-Self-hosted photo frame for your home: family and friends send photos to a Telegram bot, and the photos appear in a fullscreen browser slideshow on whatever screen you point at it. A separate administration app manages the library, the playback settings, and who is allowed to contribute.
+Self-hosted photo frame for your home: family and friends send photos and videos to a Telegram bot, and they appear in a fullscreen browser slideshow on whatever screen you point at it. A separate administration app manages the library, the playback settings, and who is allowed to contribute.
 
 Everything runs on your own hardware, on your own network. In the default profile the only service Home Gallery talks to at runtime is the Telegram Bot API; pulling the images needs GHCR, and the optional TLS profile adds an ACME provider.
 
@@ -16,7 +16,7 @@ Note that the shipped images send `X-Frame-Options: DENY` and `frame-ancestors '
 
 ```text
 Telegram contributor
-        │  photo message
+        │  photo or video message
         ▼
   Telegram bot  ──ingestion token──►  API server  ──►  SQLite + normalized media on disk
                                           │
@@ -26,9 +26,11 @@ Telegram contributor
               (public playlist)                   (administration session)
 ```
 
-A contributor writes to the bot. Their first message creates a pending access request and gets a status reply — nothing is downloaded until you approve them in the administration app. Once approved, the photos they send are downloaded by the bot, uploaded to the API, normalized, and added to the playlist. The source message is deleted from the Telegram chat only after storage is confirmed; a failed upload stays in the chat and gets a status reply, so it can be retried.
+A contributor writes to the bot. Their first message creates a pending access request and gets a status reply — nothing is downloaded until you approve them in the administration app. Once approved, the photos and videos they send are downloaded by the bot, uploaded to the API, normalized, and added to the playlist. The message with a photo is deleted from the Telegram chat only after storage is confirmed; a failed upload stays in the chat and gets a status reply, so it can be retried.
 
-The bot also answers what it cannot add. An approved contributor who sends a video, video note, voice message, audio file, sticker, GIF, or plain text gets the list of accepted image types. When Telegram reports the size of an image and it is above the download limit, the reply names the limit: 20 MB, which Telegram sets for every bot, or `HOME_GALLERY_TELEGRAM_MAX_DOWNLOAD_BYTES` when that is lower. In both cases nothing is downloaded and the message stays in the chat. An image of unknown size is downloaded only up to the configured limit, and gets the general failure reply if it exceeds it.
+A video also has to be converted, which can take minutes. The bot replies that it is being processed and deletes both messages once the video is ready for the gallery. If the conversion fails, the video message stays and the bot says why. Other photos and videos are accepted in the meantime.
+
+The bot also answers what it cannot add. An approved contributor who sends a video note, voice message, audio file, sticker, GIF, or plain text gets the list of accepted types. When Telegram reports the size of a file and it is above the download limit, the reply names the limit: 20 MB, which Telegram sets for every bot, or `HOME_GALLERY_TELEGRAM_MAX_DOWNLOAD_BYTES` when that is lower. A video message longer than 10 minutes gets a reply about its length. In all of these cases nothing is downloaded and the message stays in the chat. The server checks everything else about a video after the upload, and the bot passes its reason on when it refuses one. A file of unknown size is downloaded only up to the configured limit, and gets the general failure reply if it exceeds it.
 
 ## Features
 
@@ -49,7 +51,7 @@ The bot also answers what it cannot add. An approved contributor who sends a vid
 
 **Ingestion**
 
-- Telegram photo messages and JPEG, PNG, WebP, HEIC, and HEIF image documents.
+- Telegram photo and video messages, and documents of the type JPEG, PNG, WebP, HEIC, HEIF, MP4, or QuickTime (`.mov`). Videos can be up to 10 minutes long and, through Telegram, up to 20 MB.
 - Server-side content verification, size and decoded-pixel limits, EXIF orientation handling, and normalization to a browser-friendly format.
 - Optional direct upload from the administration app, off by default behind `HOME_GALLERY_ALLOW_ADMIN_UPLOADS`.
 

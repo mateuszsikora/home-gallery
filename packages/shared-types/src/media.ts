@@ -26,9 +26,8 @@ export type SupportedUploadMimeType = z.infer<
 
 /**
  * Video types a client may upload. They are deliberately not part of
- * `SUPPORTED_UPLOAD_MIME_TYPES`: the Telegram bot accepts everything on that
- * list and deletes the source message as soon as the upload succeeds, which for
- * a video is before its conversion has.
+ * `SUPPORTED_UPLOAD_MIME_TYPES`: an uploaded photo is ready at once, while a
+ * video still has to be converted, so a client must not discard its copy yet.
  */
 export const SUPPORTED_VIDEO_UPLOAD_MIME_TYPES = [
   'video/mp4',

@@ -58,8 +58,15 @@ docker compose --env-file .env up -d --build --wait
 3. Ask each contributor to write to the bot once. The first message creates a pending access request and is answered with a note that the request is waiting.
 4. Open the administration application, review the request under **Contributors**, and approve or reject it. No deployment change or restart is involved.
 5. Send a test image from the approved account. Confirm that it appears in the administration application and that Telegram deletes the source message only after storage succeeds.
+6. Send a short test video. The bot replies that it is being processed. Confirm that the video and that reply both disappear from the chat once the administration application shows the video as converted.
 
 Media from a contributor who is pending or rejected is never looked up or downloaded, and the server refuses it even if a client asks. A failed upload stays in the chat and receives a failure reply. Rejecting an approved contributor takes effect on their next message; media they already contributed stays in the library until it is deleted.
+
+### Videos from Telegram
+
+The bot accepts video messages and MP4 or QuickTime documents. It asks the server every 5 seconds how a conversion is going, and keeps asking while the server is unavailable. The video message is deleted only when the video is ready, so a failed conversion never costs the contributor the original. If an administrator deletes a video before the bot has seen its result, the message stays in the chat and only the processing reply is removed.
+
+The bot remembers the conversions it follows only while it runs. If it restarts in the meantime, the server still finishes the video and it still reaches the gallery, but its Telegram message and the processing reply stay in the chat, and a failed conversion is not reported there. `backup.sh` stops the bot, so a backup during a conversion has the same effect, and so does an upgrade. Look the video up in the administration application, then delete the leftover messages by hand. Do not send a converted video again, or the gallery shows it twice.
 
 ## LAN access and first-run verification
 
@@ -366,6 +373,7 @@ Routine checks should cover:
 - **A web container exits at start with `HOME_GALLERY_WEB_BUNDLE must be gallery or admin`:** its Compose service does not say which bundle to serve. Use the repository's `docker-compose.yml`, or add the setting as described in [Upgrading to the two-image release](#upgrading-to-the-two-image-release).
 - **An upload is refused with `413`:** if the answer is JSON with the code `payload_too_large`, the file is above the [upload size limit](#upload-size-limit), and the message names the limit in force. Any other `413` comes from a proxy in front of the server, so raise the request size limit of that proxy; the administration application says which of the two it was. A value saved in the administration application overrides `HOME_GALLERY_MAX_UPLOAD_BYTES`, so changing only the variable has no effect until you restore the server default there.
 - **A video never appears:** read its status in `GET /api/media`, and search the server log for `Could not convert a video`. One that is still `processing` waits for its turn or for a slow host; [VALIDATION.md](VALIDATION.md#video-conversion-time) shows how to measure yours.
+- **A Telegram video stays in the chat as being processed:** if the administration application shows it as converted or failed, the bot restarted during the conversion; see [Videos from Telegram](#videos-from-telegram).
 - **The server cannot write data:** inspect volume ownership and confirm the container still runs as UID/GID `1000`.
 - **The bot exits:** validate the BotFather token and the ingestion credential, then inspect bot logs.
 - **A contributor is stuck waiting:** confirm their request is listed under **Contributors** in the administration application and approve it there; the bot reports every contact it could not register.
