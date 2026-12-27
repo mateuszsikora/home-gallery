@@ -1081,6 +1081,43 @@ describe('AdminApp', () => {
       );
     });
 
+    it('checks the session again when a refusal arrives after the last converting video is gone', async () => {
+      const mocks = createClientMocks([video({ status: 'processing' })]);
+      await openStudio(mocks.client);
+
+      const expired = new HomeGalleryApiError(401, 'Session expired');
+      let refuse: (reason: unknown) => void = () => undefined;
+      mocks.listMedia.mockReturnValueOnce(
+        new Promise((_resolve, reject) => {
+          refuse = reject;
+        }),
+      );
+      await advance(REFRESH_MS);
+
+      let finishDelete: () => void = () => undefined;
+      mocks.deleteMedia.mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          finishDelete = resolve;
+        }),
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Delete beach.mov' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Delete video' }));
+      // Inside `act`, so that the refresh is cancelled before its answer comes.
+      await act(async () => finishDelete());
+      expect(
+        screen.getByText('beach.mov was permanently deleted.'),
+      ).toBeVisible();
+      mocks.listMedia.mockRejectedValue(expired);
+      await act(async () => refuse(expired));
+      expect(screen.queryByRole('alert')).toBeNull();
+
+      await advance(REFRESH_MS);
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Your session expired',
+      );
+      expect(mocks.listMedia).toHaveBeenCalledTimes(3);
+    });
+
     it('drops a list that was requested before a deletion', async () => {
       const processing = video({ status: 'processing' });
       const mocks = createClientMocks([firstMedia, processing]);

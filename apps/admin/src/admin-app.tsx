@@ -573,12 +573,13 @@ export const AdminApp = ({
       } catch (reason) {
         // The server checks the session only when an upload starts. Signing out
         // now would hide its result, so one refresh after the running action does
-        // it instead.
-        if (!cancelled && isUnauthorized(reason)) {
-          if (busyActionRef.current === undefined) {
-            signOut('Your session expired. Open the studio again to continue.');
-          } else {
+        // it instead. The same request settles an answer that arrives after the
+        // list has changed, which may even belong to an earlier session.
+        if (isUnauthorized(reason)) {
+          if (cancelled || busyActionRef.current !== undefined) {
             setExpiryPending(true);
+          } else {
+            signOut('Your session expired. Open the studio again to continue.');
           }
           return;
         }
