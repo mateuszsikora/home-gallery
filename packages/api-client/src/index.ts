@@ -9,7 +9,7 @@ import {
   adminSessionRequestSchema,
   adminSessionSchema,
   apiErrorBodySchema,
-  gallerySettingsSchema,
+  adminSettingsSchema,
   gallerySettingsUpdateInputSchema,
   healthResponseSchema,
   mediaIdSchema,
@@ -30,7 +30,7 @@ import {
   type AdminPasswordRemovalInput,
   type AdminPasswordUpdateInput,
   type AdminSession,
-  type GallerySettings,
+  type AdminSettings,
   type GallerySettingsUpdateInput,
   type HealthResponse,
   type MediaId,
@@ -121,8 +121,8 @@ export interface HomeGalleryClient {
   getMediaContentUrl(id: MediaId): string;
   getAdminMediaContentUrl(id: MediaId): string;
   getAdminMediaThumbnailUrl(id: MediaId): string;
-  getSettings(): Promise<GallerySettings>;
-  updateSettings(input: GallerySettingsUpdateInput): Promise<GallerySettings>;
+  getSettings(): Promise<AdminSettings>;
+  updateSettings(input: GallerySettingsUpdateInput): Promise<AdminSettings>;
   registerTelegramContributor(
     input: TelegramContributorRegistration,
   ): Promise<TelegramContributor>;
@@ -478,7 +478,7 @@ export const createHomeGalleryClient = (
     },
 
     getSettings: () =>
-      requestJson(API_ROUTES.settings, gallerySettingsSchema, jsonInit('GET'), {
+      requestJson(API_ROUTES.settings, adminSettingsSchema, jsonInit('GET'), {
         authenticated: true,
       }),
 
@@ -486,7 +486,7 @@ export const createHomeGalleryClient = (
       const parsedInput = gallerySettingsUpdateInputSchema.parse(input);
       return requestJson(
         API_ROUTES.settings,
-        gallerySettingsSchema,
+        adminSettingsSchema,
         jsonInit('PATCH', parsedInput),
         { authenticated: true },
       );

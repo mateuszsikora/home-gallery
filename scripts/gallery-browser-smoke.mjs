@@ -1,5 +1,6 @@
 /* global document, HTMLImageElement, MutationObserver, window, getComputedStyle, requestAnimationFrame */
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import console from 'node:console';
 import { mkdir } from 'node:fs/promises';
 import { fileURLToPath, URL } from 'node:url';
@@ -7,6 +8,23 @@ import { fileURLToPath, URL } from 'node:url';
 import { chromium } from 'playwright';
 import sharp from 'sharp';
 import { createServer } from 'vite';
+
+// The bundled Chromium lacks H.264. Keep the playlist contract and serve VP8.
+const clip = execFileSync('ffmpeg', [
+  '-loglevel',
+  'error',
+  '-f',
+  'lavfi',
+  '-i',
+  'testsrc2=size=320x180:rate=15',
+  '-t',
+  '3',
+  '-c:v',
+  'libvpx',
+  '-f',
+  'webm',
+  'pipe:1',
+]);
 
 const root = fileURLToPath(new URL('../apps/frontend', import.meta.url));
 const server = await createServer({
@@ -74,7 +92,7 @@ try {
       releaseSlow = resolve;
     });
     let delaySecond = true;
-    await page.route('**/api/playlist', (route) =>
+    await page.route('**/api/playlist?include=video', (route) =>
       route.fulfill({ json: playlist }),
     );
     await page.route('**/media/**', async (route) => {
@@ -279,6 +297,54 @@ try {
     playlist.items = [];
     await page.waitForSelector('.gallery--message');
     assert.equal(await page.locator('img').count(), 0);
+    await page.route('**/media/clip', (route) =>
+      route.fulfill({ contentType: 'video/webm', body: clip }),
+    );
+    await page.route('**/media/missing-poster', (route) =>
+      route.fulfill({ status: 404 }),
+    );
+    playlist.settings.slideDurationMs = 8000;
+    playlist.video = { sound: false, maxDurationMs: 60000 };
+    playlist.items = [
+      {
+        id: ids[0],
+        contentUrl: '/media/clip',
+        posterUrl: '/media/missing-poster',
+        mimeType: 'video/mp4',
+        width: 320,
+        height: 180,
+        durationMs: 3000,
+      },
+      {
+        id: ids[1],
+        contentUrl: '/media/' + ids[1],
+        mimeType: 'image/webp',
+        width: 1200,
+        height: 800,
+      },
+    ];
+    await page.waitForFunction(() => {
+      const video = document.querySelector('video[data-state="current"]');
+      return video && video.muted && video.currentTime > 0;
+    });
+    const currentVideo = await page
+      .locator('video[data-state="current"]')
+      .elementHandle();
+    const ended = currentVideo.evaluate(
+      (video) =>
+        new Promise((resolve) => {
+          video.addEventListener('ended', () => resolve(video.currentTime), {
+            once: true,
+          });
+          video.addEventListener('emptied', () => resolve(null), {
+            once: true,
+          });
+        }),
+    );
+    await page.waitForSelector('img[data-state="current"]', { timeout: 6000 });
+    const finalTime = await ended;
+    assert.ok(finalTime >= 2.8 && finalTime < 3.2, String(finalTime));
+    assert.ok(await currentVideo.evaluate((video) => video.paused));
     assert.deepEqual(errors, []);
     results.push({ reducedMotion, ...report });
     await context.close();

@@ -1,4 +1,4 @@
-import { DEFAULT_GALLERY_SETTINGS } from '@home-gallery/shared-types';
+import { DEFAULT_ADMIN_SETTINGS } from '@home-gallery/shared-types';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
@@ -20,6 +20,7 @@ const createVersion5Media = (database: DatabaseConnection): void => {
     INSERT INTO schema_migrations (version, name, applied_at)
       VALUES (1, 'a', ''), (2, 'b', ''), (3, 'c', ''), (4, 'd', ''), (5, 'e', '');
 
+    CREATE TABLE gallery_settings (id INTEGER PRIMARY KEY) STRICT;
     CREATE TABLE media (
       id TEXT PRIMARY KEY,
       stored_filename TEXT NOT NULL UNIQUE,
@@ -85,8 +86,8 @@ describe('migrations', () => {
   });
 
   it('applies every migration on a fresh database', () => {
-    expect(migrate(database)).toEqual([1, 2, 3, 4, 5, 6]);
-    expect(LATEST_SCHEMA_VERSION).toBe(6);
+    expect(migrate(database)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(LATEST_SCHEMA_VERSION).toBe(7);
   });
 
   it('is repeatable', () => {
@@ -99,14 +100,14 @@ describe('migrations', () => {
       .prepare('SELECT version FROM schema_migrations ORDER BY version')
       .all() as { version: number }[];
 
-    expect(rows.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(rows.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7]);
   });
 
   it('seeds deterministic default gallery settings', () => {
     migrate(database);
 
     expect(createSettingsRepository(database).read()).toEqual(
-      DEFAULT_GALLERY_SETTINGS,
+      DEFAULT_ADMIN_SETTINGS,
     );
   });
 
@@ -131,8 +132,24 @@ describe('migrations', () => {
 
     expect(migrate(database)).toEqual([4]);
     expect(createSettingsRepository(database).read()).toEqual({
-      ...DEFAULT_GALLERY_SETTINGS,
+      ...DEFAULT_ADMIN_SETTINGS,
       slideDurationMs: 12_000,
+    });
+  });
+
+  it('upgrades existing settings with muted, minute-long video playback', () => {
+    migrate(database);
+    database.exec(`
+      UPDATE gallery_settings SET slide_duration_ms = 12000;
+      ALTER TABLE gallery_settings DROP COLUMN video_sound;
+      ALTER TABLE gallery_settings DROP COLUMN max_video_duration_ms;
+      DELETE FROM schema_migrations WHERE version = 7;
+    `);
+    expect(migrate(database)).toEqual([7]);
+    expect(createSettingsRepository(database).read()).toMatchObject({
+      slideDurationMs: 12000,
+      videoSound: false,
+      maxVideoDurationMs: 60000,
     });
   });
 
@@ -189,7 +206,7 @@ describe('migrations', () => {
     insert.run({ ...version5Photo(2), sortOrder: 0, enabled: 0 });
     insert.run({ ...version5Photo(3), sortOrder: 1 });
 
-    expect(migrate(database)).toEqual([6]);
+    expect(migrate(database)).toEqual([6, 7]);
 
     const photo = (index: number) => ({
       ...version5Photo(index),

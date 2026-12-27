@@ -266,6 +266,8 @@ describe('createHomeGalleryClient', () => {
       fadeDurationMs: 1_000,
       playbackMode: 'sequential',
       imageFit: 'blur',
+      videoSound: false,
+      maxVideoDurationMs: 60000,
     } as const;
     const client = createHomeGalleryClient({
       baseUrl: 'https://gallery.example.test',

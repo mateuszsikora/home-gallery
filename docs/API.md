@@ -298,7 +298,7 @@ Videos are left out of this response, because a gallery page that predates them 
 }
 ```
 
-`video.sound` says whether to play videos with sound, and `video.maxDurationMs` when to leave a longer one. Both are fixed for now. In the typed client the option is `getPlaylist({ includeVideo: true })`.
+`video.sound` says whether to play videos with sound, and `video.maxDurationMs` when to leave a longer one. These values come from `videoSound` and `maxVideoDurationMs` respectively. The gallery applies changes on its next refresh. In the typed client the option is `getPlaylist({ includeVideo: true })`.
 
 Items are listed in playlist order. `settings.playbackMode` tells the client whether to play them in that order or to shuffle them, so the response itself stays deterministic. `width` and `height` describe the stored image after its EXIF orientation has been applied, which is what lets the client resolve `settings.imageFit` per photo.
 
@@ -373,16 +373,20 @@ Only `telegramUserId` is required, and the caller cannot propose a status. The r
 
 ### Settings
 
-`GET /api/settings` returns the settings object shown in the playlist. `PATCH /api/settings` accepts at least one of these fields:
+`GET /api/settings` returns all six settings. Only the first four appear in the public playlist’s `settings` object. `PATCH /api/settings` accepts at least one of these fields:
 
 ```json
 {
   "slideDurationMs": 10000,
   "fadeDurationMs": 1500,
   "playbackMode": "shuffle",
-  "imageFit": "blur"
+  "imageFit": "blur",
+  "videoSound": false,
+  "maxVideoDurationMs": 60000
 }
 ```
+
+`videoSound` is a boolean and defaults to `false`. `maxVideoDurationMs` is an integer from 5,000 to 600,000 milliseconds inclusive and defaults to 60,000. The limit affects playback only. Increasing it lets the gallery play more of an existing video without another upload.
 
 Slide duration must be between 1,000 and 3,600,000 milliseconds. Fade duration must be between 0 and 10,000 milliseconds. Playback mode is `sequential` or `shuffle`.
 

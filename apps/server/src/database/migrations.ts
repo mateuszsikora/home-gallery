@@ -179,6 +179,20 @@ const MIGRATIONS: readonly Migration[] = [
       `);
     },
   },
+  {
+    version: 7,
+    name: 'add_video_playback_settings',
+    apply(database) {
+      database.exec(`
+        ALTER TABLE gallery_settings
+          ADD COLUMN video_sound INTEGER NOT NULL DEFAULT 0
+            CHECK (video_sound IN (0, 1));
+        ALTER TABLE gallery_settings
+          ADD COLUMN max_video_duration_ms INTEGER NOT NULL DEFAULT 60000
+            CHECK (max_video_duration_ms BETWEEN 5000 AND 600000);
+      `);
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS.reduce(

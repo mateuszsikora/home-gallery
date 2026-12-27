@@ -1,6 +1,5 @@
 import {
   API_ROUTES,
-  DEFAULT_VIDEO_PLAYBACK,
   PLAYLIST_VIDEO_QUERY,
   toPlaylistItem,
   type PlaylistResponse,
@@ -42,10 +41,14 @@ export const registerPlaylistRoute = (app: FastifyInstance): void => {
         ...(variants.length > 0 ? { variants } : {}),
       });
     }
+    const { videoSound, maxVideoDurationMs, ...settings } =
+      app.settingsRepository.read();
     const playlist: PlaylistResponse = {
       items,
-      settings: app.settingsRepository.read(),
-      ...(includeVideo ? { video: DEFAULT_VIDEO_PLAYBACK } : {}),
+      settings,
+      ...(includeVideo
+        ? { video: { sound: videoSound, maxDurationMs: maxVideoDurationMs } }
+        : {}),
     };
 
     return reply.header('cache-control', NO_STORE_CACHE_CONTROL).send(playlist);

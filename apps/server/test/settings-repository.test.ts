@@ -1,4 +1,4 @@
-import { DEFAULT_GALLERY_SETTINGS } from '@home-gallery/shared-types';
+import { DEFAULT_ADMIN_SETTINGS } from '@home-gallery/shared-types';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { DatabaseConnection } from '../src/database/connection.js';
@@ -23,14 +23,14 @@ describe('settings repository', () => {
   });
 
   it('starts from the shared defaults', () => {
-    expect(repository.read()).toEqual(DEFAULT_GALLERY_SETTINGS);
+    expect(repository.read()).toEqual(DEFAULT_ADMIN_SETTINGS);
   });
 
   it('applies a partial update and keeps the other fields', () => {
     const updated = repository.update({ playbackMode: 'shuffle' });
 
     expect(updated).toEqual({
-      ...DEFAULT_GALLERY_SETTINGS,
+      ...DEFAULT_ADMIN_SETTINGS,
       playbackMode: 'shuffle',
     });
     expect(repository.read()).toEqual(updated);
@@ -40,7 +40,7 @@ describe('settings repository', () => {
     repository.update({ slideDurationMs: 20_000 });
 
     expect(repository.update({ fadeDurationMs: 250 })).toEqual({
-      ...DEFAULT_GALLERY_SETTINGS,
+      ...DEFAULT_ADMIN_SETTINGS,
       slideDurationMs: 20_000,
       fadeDurationMs: 250,
     });
@@ -49,7 +49,7 @@ describe('settings repository', () => {
   it('rejects values outside the documented ranges', () => {
     expect(() => repository.update({ slideDurationMs: 10 })).toThrow();
     expect(() => repository.update({ fadeDurationMs: 100_000 })).toThrow();
-    expect(repository.read()).toEqual(DEFAULT_GALLERY_SETTINGS);
+    expect(repository.read()).toEqual(DEFAULT_ADMIN_SETTINGS);
   });
 
   it('reports a missing settings row instead of inventing defaults', () => {

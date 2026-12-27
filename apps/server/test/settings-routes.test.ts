@@ -1,8 +1,9 @@
 import {
   API_ROUTES,
   apiErrorBodySchema,
+  DEFAULT_ADMIN_SETTINGS,
+  adminSettingsSchema,
   DEFAULT_GALLERY_SETTINGS,
-  gallerySettingsSchema,
   IMAGE_FIT_MODES,
   MAX_SLIDE_DURATION_MS,
   MIN_SLIDE_DURATION_MS,
@@ -54,6 +55,34 @@ describe('gallery settings routes', () => {
     return app.inject(options);
   };
 
+  it('exposes saved video settings only in the opt-in playlist block', async () => {
+    for (const maxVideoDurationMs of [5000, 600000, 120000]) {
+      expect(
+        (await patchSettings({ videoSound: true, maxVideoDurationMs }))
+          .statusCode,
+      ).toBe(200);
+    }
+    for (const query of ['', '?include=video']) {
+      const response = await app.inject({
+        method: 'GET',
+        url: API_ROUTES.playlist + query,
+      });
+      expect(response.json()).toEqual({
+        items: [],
+        settings: DEFAULT_GALLERY_SETTINGS,
+        ...(query ? { video: { sound: true, maxDurationMs: 120000 } } : {}),
+      });
+    }
+  });
+
+  it.each([
+    { videoSound: 1 },
+    { maxVideoDurationMs: 4999 },
+    { maxVideoDurationMs: 600001 },
+  ])('rejects invalid video settings %j', async (input) => {
+    expect((await patchSettings(input)).statusCode).toBe(422);
+  });
+
   it('returns the seeded defaults', async () => {
     const response = await app.inject({
       method: 'GET',
@@ -63,8 +92,8 @@ describe('gallery settings routes', () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.headers['cache-control']).toBe('no-store');
-    expect(gallerySettingsSchema.parse(response.json())).toEqual(
-      DEFAULT_GALLERY_SETTINGS,
+    expect(adminSettingsSchema.parse(response.json())).toEqual(
+      DEFAULT_ADMIN_SETTINGS,
     );
   });
 
@@ -72,12 +101,12 @@ describe('gallery settings routes', () => {
     const response = await patchSettings({ slideDurationMs: 12_000 });
 
     expect(response.statusCode).toBe(200);
-    expect(gallerySettingsSchema.parse(response.json())).toEqual({
-      ...DEFAULT_GALLERY_SETTINGS,
+    expect(adminSettingsSchema.parse(response.json())).toEqual({
+      ...DEFAULT_ADMIN_SETTINGS,
       slideDurationMs: 12_000,
     });
     expect(app.settingsRepository.read().fadeDurationMs).toBe(
-      DEFAULT_GALLERY_SETTINGS.fadeDurationMs,
+      DEFAULT_ADMIN_SETTINGS.fadeDurationMs,
     );
   });
 
@@ -106,14 +135,14 @@ describe('gallery settings routes', () => {
       code: 'validation_failed',
       issues: [{ path: 'slideDurationMs' }],
     });
-    expect(app.settingsRepository.read()).toEqual(DEFAULT_GALLERY_SETTINGS);
+    expect(app.settingsRepository.read()).toEqual(DEFAULT_ADMIN_SETTINGS);
   });
 
   it('rejects an unknown playback mode', async () => {
     const response = await patchSettings({ playbackMode: 'random' });
 
     expect(response.statusCode).toBe(422);
-    expect(app.settingsRepository.read()).toEqual(DEFAULT_GALLERY_SETTINGS);
+    expect(app.settingsRepository.read()).toEqual(DEFAULT_ADMIN_SETTINGS);
   });
 
   it('stores every documented image fit and rejects the rest', async () => {
@@ -141,7 +170,7 @@ describe('gallery settings routes', () => {
     const response = await patchSettings({ transition: 'wipe' });
 
     expect(response.statusCode).toBe(422);
-    expect(app.settingsRepository.read()).toEqual(DEFAULT_GALLERY_SETTINGS);
+    expect(app.settingsRepository.read()).toEqual(DEFAULT_ADMIN_SETTINGS);
   });
 
   it('requires an administration session to read the settings', async () => {
@@ -160,6 +189,6 @@ describe('gallery settings routes', () => {
     const response = await patchSettings({ playbackMode: 'shuffle' }, null);
 
     expect(response.statusCode).toBe(401);
-    expect(app.settingsRepository.read()).toEqual(DEFAULT_GALLERY_SETTINGS);
+    expect(app.settingsRepository.read()).toEqual(DEFAULT_ADMIN_SETTINGS);
   });
 });

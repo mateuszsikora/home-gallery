@@ -35,3 +35,11 @@ The fade regression reported in PR review was reproduced before the correction: 
 This is a desktop Chromium lifecycle test using a synthetic image and controlled HTTP responses. It does not measure decoded-memory retention, garbage collection, GPU pressure, pixel presentation timing, or long-running behavior with large camera images. Component tests use jsdom and cannot establish those properties either.
 
 Android System WebView **138.0.7204.179** and a comparable constrained physical device were unavailable. Validation on the reported tablet, representative photos, and sustained memory pressure remains device follow-up. This change is not evidence of a memory leak or a confirmed fix for the earlier black-screen incident; the reported Glance host changes may have resolved that separate interruption.
+
+## Video playback validation
+
+Run the component and browser commands above with ffmpeg available on PATH. The gallery prepares only the next video and promotes it at `loadedmetadata`. The current and fading slides can each hold one more video. Photo preparation still looks two slides ahead.
+
+- Component tests exercise the playback deadline with a pending play request, missing end events, a changed limit, and playlist polls. They also cover blocked autoplay, load errors, replay while waiting, decoder cleanup and the three-video bound.
+- `npm run test:gallery:browser` generates a three-second VP8 WebM for bundled Chromium, which lacks H.264. With eight-second photo slides and a poster returning 404, Chromium 161.0.8219.4 played the clip muted to its end near three seconds and advanced to the photo in both motion modes.
+- For H.264, generate a three-second 1080p MOV with a test pattern and AAC tone, run it through the server’s `convertVideo`, and serve the resulting MP4 to the gallery. In a separate headed Google Chrome 159.0.8154.113 session with audible autoplay allowed, I inspected rendered frames, advancing playback, decoded audio bytes and the video element’s muted property with sound off and on. This check did not measure speaker output.

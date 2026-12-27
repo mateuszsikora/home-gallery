@@ -81,6 +81,18 @@ docker compose --project-name OTHER_PROJECT ps
 
 The other project's output must remain unchanged, and Home Gallery must bind only its own configured ports.
 
+## Video on a kiosk display
+
+The display browser must support 1080p H.264 playback in MP4 and AAC for clips with sound. Reload existing displays once to load the video-capable gallery. In **Playback**, videos start muted and play for up to 60 seconds by default. Change **Longest video playback** to any value from 5 to 600 seconds.
+
+To hear audio, enable **Play video sound** and allow autoplay with sound for the gallery origin on the display. For managed Chrome kiosks, add the gallery origin to [AutoplayAllowlist](https://chromeenterprise.google/policies/#AutoplayAllowlist). On a dedicated Linux kiosk you can also close Chrome and launch it with the [autoplay flag](https://developer.chrome.com/blog/autoplay/), replacing `HOST` with the server address.
+
+```bash
+google-chrome --kiosk --autoplay-policy=no-user-gesture-required http://HOST:3010
+```
+
+The flag applies to every site in that browser instance. Reserve it for the kiosk. If the browser blocks audible playback, the gallery retries muted. If that also fails, it skips the clip.
+
 ## Supported public TLS profile
 
 Use this profile before exposing Home Gallery beyond a trusted LAN or authenticated private overlay. It requires two public DNS names that resolve to the deployment host and inbound TCP ports 80 and 443; UDP 443 enables HTTP/3. Caddy obtains and renews public certificates automatically. Do not use the example domains.

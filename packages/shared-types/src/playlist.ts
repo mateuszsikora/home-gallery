@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { mediaIdSchema } from './common.js';
 import { normalizedMediaMimeTypeSchema, type MediaRecord } from './media.js';
 import { API_ROUTES } from './routes.js';
-import { gallerySettingsSchema } from './settings.js';
+import { DEFAULT_ADMIN_SETTINGS, gallerySettingsSchema } from './settings.js';
 
 /** Longest-edge bounds; the v1 recipe produces at most three derivatives. */
 export const DISPLAY_VARIANT_EDGES = [1280, 1920, 2560] as const;
@@ -47,8 +47,8 @@ export const videoPlaybackSchema = z.object({
 export type VideoPlayback = z.infer<typeof videoPlaybackSchema>;
 
 export const DEFAULT_VIDEO_PLAYBACK: VideoPlayback = {
-  sound: false,
-  maxDurationMs: 60_000,
+  sound: DEFAULT_ADMIN_SETTINGS.videoSound,
+  maxDurationMs: DEFAULT_ADMIN_SETTINGS.maxVideoDurationMs,
 };
 
 export const playlistResponseSchema = z.object({

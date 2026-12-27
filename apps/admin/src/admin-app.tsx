@@ -28,7 +28,7 @@ import {
 } from './icons.js';
 import type {
   ApiErrorCode,
-  GallerySettings,
+  AdminSettings,
   ImageFit,
   MediaRecord,
   PlaybackMode,
@@ -65,6 +65,8 @@ interface SettingsDraft {
   readonly fadeDurationSeconds: string;
   readonly imageFit: ImageFit;
   readonly playbackMode: PlaybackMode;
+  readonly videoSound: boolean;
+  readonly maxVideoDurationSeconds: string;
   readonly slideDurationSeconds: string;
 }
 
@@ -106,10 +108,12 @@ const IMAGE_FIT_CHOICES: readonly ImageFitChoice[] = [
   },
 ];
 
-const toSettingsDraft = (settings: GallerySettings): SettingsDraft => ({
+const toSettingsDraft = (settings: AdminSettings): SettingsDraft => ({
   fadeDurationSeconds: String(settings.fadeDurationMs / 1_000),
   imageFit: settings.imageFit,
   playbackMode: settings.playbackMode,
+  videoSound: settings.videoSound,
+  maxVideoDurationSeconds: String(settings.maxVideoDurationMs / 1000),
   slideDurationSeconds: String(settings.slideDurationMs / 1_000),
 });
 
@@ -183,7 +187,7 @@ interface StudioData {
   readonly contributors: TelegramContributor[];
   readonly media: MediaRecord[];
   readonly passwordConfigured: boolean;
-  readonly settings: GallerySettings;
+  readonly settings: AdminSettings;
   readonly uploadsEnabled: boolean;
 }
 
@@ -780,6 +784,9 @@ export const AdminApp = ({
       return;
     }
 
+    const maxVideoDurationMs = Math.round(
+      Number(settingsDraft.maxVideoDurationSeconds) * 1000,
+    );
     const slideDurationMs = Math.round(
       Number(settingsDraft.slideDurationSeconds) * 1_000,
     );
@@ -787,7 +794,11 @@ export const AdminApp = ({
       Number(settingsDraft.fadeDurationSeconds) * 1_000,
     );
 
-    if (!Number.isFinite(slideDurationMs) || !Number.isFinite(fadeDurationMs)) {
+    if (
+      !Number.isFinite(maxVideoDurationMs) ||
+      !Number.isFinite(slideDurationMs) ||
+      !Number.isFinite(fadeDurationMs)
+    ) {
       setError('Enter valid durations before saving settings.');
       return;
     }
@@ -801,6 +812,8 @@ export const AdminApp = ({
         imageFit: settingsDraft.imageFit,
         playbackMode: settingsDraft.playbackMode,
         slideDurationMs,
+        maxVideoDurationMs,
+        videoSound: settingsDraft.videoSound,
       });
       setSettingsDraft(toSettingsDraft(updated));
       setNotice('Playback settings were saved.');
@@ -1476,6 +1489,50 @@ export const AdminApp = ({
                 </div>
               </div>
 
+              <div className="field">
+                <label className="field__label" htmlFor="video-duration">
+                  <span>Longest video playback</span>
+                  <small>5 seconds to 10 minutes</small>
+                </label>
+                <div className="input-group">
+                  <input
+                    id="video-duration"
+                    min="5"
+                    max="600"
+                    step="0.001"
+                    required
+                    type="number"
+                    value={settingsDraft.maxVideoDurationSeconds}
+                    onChange={(event) => {
+                      const value = event.currentTarget.value;
+                      setSettingsDraft(
+                        (draft) =>
+                          draft && { ...draft, maxVideoDurationSeconds: value },
+                      );
+                    }}
+                  />
+                  <span>seconds</span>
+                </div>
+              </div>
+              <label className="choice">
+                <input
+                  type="checkbox"
+                  checked={settingsDraft.videoSound}
+                  onChange={(event) => {
+                    const checked = event.currentTarget.checked;
+                    setSettingsDraft(
+                      (draft) => draft && { ...draft, videoSound: checked },
+                    );
+                  }}
+                />
+                <span>
+                  <strong>Play video sound</strong>
+                  <small>
+                    The display’s browser may block sound until you allow
+                    autoplay with sound.
+                  </small>
+                </span>
+              </label>
               <fieldset className="choice-group">
                 <legend>Playback order</legend>
                 <label className="choice">

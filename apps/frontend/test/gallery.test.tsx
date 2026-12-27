@@ -380,15 +380,15 @@ describe('Gallery', () => {
           backdrop: expect.any(HTMLImageElement),
         }),
       );
+      expect(preloadImage).toHaveBeenCalledWith(
+        `http://api.test:3012/media/${ids.third}`,
+        expect.any(AbortSignal),
+        expect.objectContaining({
+          image: expect.any(HTMLImageElement),
+          backdrop: expect.any(HTMLImageElement),
+        }),
+      );
     });
-    expect(preloadImage).toHaveBeenCalledWith(
-      `http://api.test:3012/media/${ids.third}`,
-      expect.any(AbortSignal),
-      expect.objectContaining({
-        image: expect.any(HTMLImageElement),
-        backdrop: expect.any(HTMLImageElement),
-      }),
-    );
   });
 
   it('holds the current photo until the next one is decoded', async () => {
@@ -1656,5 +1656,192 @@ describe('Gallery display variants', () => {
       `${mediaUrl(ids.first)}/display/v1/1280`,
       mediaUrl(ids.first),
     ]);
+  });
+});
+
+describe('video playback', () => {
+  const videoItem = (id: string, durationMs = 3000) => ({
+    id,
+    contentUrl: '/media/' + id,
+    mimeType: 'video/mp4' as const,
+    posterUrl: '/media/' + id + '/poster',
+    durationMs,
+    ...LANDSCAPE,
+  });
+  const prepared = () =>
+    document.querySelector<HTMLVideoElement>('video[data-state="prepared"]')!;
+  const emit = async (target: Element, event: string) => {
+    await act(async () => {
+      target.dispatchEvent(new Event(event));
+    });
+  };
+  const setup = async ({
+    duration = 3000,
+    single = false,
+    sound = false,
+    preloadImage = vi.fn(),
+  }: {
+    duration?: number;
+    single?: boolean;
+    sound?: boolean;
+    preloadImage?: () => void;
+  } = {}) => {
+    vi.useFakeTimers();
+    const play = vi
+      .spyOn(HTMLMediaElement.prototype, 'play')
+      .mockResolvedValue();
+    const pause = vi
+      .spyOn(HTMLMediaElement.prototype, 'pause')
+      .mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    const playlist = createPlaylist(single ? [] : [ids.second], {
+      slideDurationMs: 8000,
+      imageFit: 'blur',
+    });
+    playlist.items.unshift(videoItem(ids.first, duration));
+    playlist.video = { sound, maxDurationMs: 60000 };
+    const getPlaylist = vi.fn(async () => structuredClone(playlist));
+    render(
+      <Gallery
+        apiBaseUrl="http://gallery.test"
+        client={{ getPlaylist }}
+        preloadImage={preloadImage}
+      />,
+    );
+    await flushPromises();
+    expect(getPlaylist).toHaveBeenCalledWith({ includeVideo: true });
+    const video = prepared();
+    expect(play).not.toHaveBeenCalled();
+    return { video, play, pause, playlist };
+  };
+
+  it('promotes on metadata despite a failed poster and pauses during the fade', async () => {
+    const { video, play, pause } = await setup();
+    expect(video.playsInline).toBe(true);
+    expect(video.loop).toBe(false);
+    expect(video.poster).toBe(mediaUrl(ids.first) + '/poster');
+    expect(video).toHaveClass('gallery__image--blurred');
+    await emit(document.querySelector('.gallery__backdrop')!, 'error');
+    await emit(video, 'loadedmetadata');
+    expect(video.muted).toBe(true);
+    expect(play).toHaveBeenCalledOnce();
+    await advanceTime(3000);
+    await emit(video, 'ended');
+    expect(currentImage().src).toBe(mediaUrl(ids.second));
+    expect(video.dataset.state).toBe('previous');
+    expect(pause).toHaveBeenCalled();
+    await advanceTime(800);
+    expect(video).not.toHaveAttribute('src');
+  });
+
+  it.each(['before metadata', 'during playback'])(
+    'skips media errors %s',
+    async (phase) => {
+      const { video } = await setup();
+      if (phase === 'during playback') await emit(video, 'loadedmetadata');
+      await emit(video, 'error');
+      expect(currentImage().src).toBe(mediaUrl(ids.second));
+    },
+  );
+
+  it('retries refused sound muted, then skips a blocked video', async () => {
+    const { video, play } = await setup({ sound: true });
+    const muted: boolean[] = [];
+    play.mockImplementation(async () => {
+      muted.push(video.muted);
+      throw new Error('Blocked');
+    });
+    await emit(video, 'loadedmetadata');
+    expect(muted).toEqual([false, true]);
+    expect(currentImage().src).toBe(mediaUrl(ids.second));
+  });
+
+  it('keeps playing after a successful muted retry', async () => {
+    const { video, play } = await setup({ sound: true });
+    play.mockRejectedValueOnce(new Error('Blocked'));
+    await emit(video, 'loadedmetadata');
+    expect(play).toHaveBeenCalledTimes(2);
+    expect(video.muted).toBe(true);
+    expect(video.dataset.state).toBe('current');
+  });
+
+  it.each([true, false])(
+    'keeps the original deadline across polling (add item: %s)',
+    async (add) => {
+      const { video, play, playlist } = await setup({ duration: 90000 });
+      play.mockReturnValue(new Promise(() => {}));
+      await emit(video, 'loadedmetadata');
+      if (add) playlist.items.push(...createPlaylist([ids.third]).items);
+      await advanceTime(59999);
+      expect(play).toHaveBeenCalledOnce();
+      expect(video.dataset.state).toBe('current');
+      await advanceTime(1);
+      expect(currentImage().src).toBe(mediaUrl(ids.second));
+    },
+  );
+
+  it('applies new sound and limit values to the playing clip at refresh', async () => {
+    const { video, playlist } = await setup({ duration: 90000 });
+    await emit(video, 'loadedmetadata');
+    playlist.video = { sound: true, maxDurationMs: 120000 };
+    await advanceTime(30000);
+    expect(video.muted).toBe(false);
+    await advanceTime(60000);
+    expect(video.dataset.state).toBe('current');
+    await emit(video, 'ended');
+    expect(currentImage().src).toBe(mediaUrl(ids.second));
+  });
+
+  it('leaves five seconds after the expected end even without ended', async () => {
+    const { video } = await setup({ duration: 10000 });
+    await emit(video, 'loadedmetadata');
+    await advanceTime(14999);
+    expect(video.dataset.state).toBe('current');
+    await advanceTime(1);
+    expect(currentImage().src).toBe(mediaUrl(ids.second));
+  });
+
+  it.each([false, true])(
+    'replays until a photo is ready (initially alone: %s)',
+    async (single) => {
+      let ready!: () => void;
+      const { video, play, playlist } = await setup({
+        single,
+        preloadImage: () =>
+          new Promise<void>((resolve) => {
+            ready = resolve;
+          }),
+      });
+      await emit(video, 'loadedmetadata');
+      video.currentTime = 3;
+      await emit(video, 'ended');
+      await advanceTime(1);
+      expect(video.currentTime).toBe(0);
+      expect(play).toHaveBeenCalledTimes(2);
+      if (single) {
+        playlist.items.push(...createPlaylist([ids.second]).items);
+        await advanceTime(30000);
+      }
+      await act(async () => ready());
+      expect(currentImage().src).toBe(mediaUrl(ids.second));
+    },
+  );
+
+  it('only prepares the next video across a mixed sequence', async () => {
+    const { video, playlist } = await setup({ duration: 90000 });
+    await emit(video, 'loadedmetadata');
+    playlist.items.push(videoItem(ids.third), videoItem(ids.fourth));
+    await advanceTime(30000);
+    expect(document.querySelectorAll('video')).toHaveLength(1);
+    await emit(video, 'ended');
+    expect(prepared().src).toBe(mediaUrl(ids.third));
+    await emit(prepared(), 'loadedmetadata');
+    await advanceTime(8000);
+    expect(prepared().src).toBe(mediaUrl(ids.fourth));
+    const fourth = prepared();
+    await emit(fourth, 'loadedmetadata');
+    await emit(document.querySelector('video[data-state=current]')!, 'ended');
+    expect(fourth.dataset.state).toBe('current');
+    expect(document.querySelectorAll('video')).toHaveLength(3);
   });
 });

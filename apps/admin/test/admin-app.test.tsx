@@ -16,7 +16,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HomeGalleryApiError } from '@home-gallery/api-client';
 import type {
   AdminAuthStatus,
-  GallerySettings,
+  AdminSettings,
   MediaRecord,
   TelegramContributor,
 } from '@home-gallery/shared-types';
@@ -69,11 +69,13 @@ const rejectedContributor: TelegramContributor = {
   requestedAt: '2026-07-30T10:00:00.000Z',
   updatedAt: '2026-07-31T10:00:00.000Z',
 };
-const settings: GallerySettings = {
+const settings: AdminSettings = {
   slideDurationMs: 8_000,
   fadeDurationMs: 1_000,
   playbackMode: 'sequential',
   imageFit: 'blur',
+  videoSound: false,
+  maxVideoDurationMs: 60000,
 };
 
 const authStatus = (
@@ -146,7 +148,7 @@ const createClientMocks = (
     }));
   const updateSettings = vi
     .fn()
-    .mockImplementation(async (update: Partial<GallerySettings>) => ({
+    .mockImplementation(async (update: Partial<AdminSettings>) => ({
       ...settings,
       ...update,
     }));
@@ -857,6 +859,13 @@ describe('AdminApp', () => {
 
     expect(screen.getByRole('radio', { name: /Blurred edges/ })).toBeChecked();
 
+    const limit = screen.getByLabelText(/Longest video playback/);
+    const sound = screen.getByRole('checkbox', { name: /Play video sound/ });
+    expect(limit).toHaveValue(60);
+    expect(sound).not.toBeChecked();
+    await user.clear(limit);
+    await user.type(limit, '120');
+    await user.click(sound);
     const slideDuration = screen.getByLabelText(/Time per photo/);
     const fadeDuration = screen.getByLabelText(/Fade duration/);
     await user.clear(slideDuration);
@@ -872,6 +881,8 @@ describe('AdminApp', () => {
     await waitFor(() => {
       expect(mocks.updateSettings).toHaveBeenCalledWith({
         slideDurationMs: 12_500,
+        videoSound: true,
+        maxVideoDurationMs: 120000,
         fadeDurationMs: 2_000,
         playbackMode: 'shuffle',
         imageFit: 'contain',

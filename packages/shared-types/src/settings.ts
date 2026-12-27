@@ -45,8 +45,21 @@ export const DEFAULT_GALLERY_SETTINGS: GallerySettings = {
   imageFit: 'blur',
 };
 
+export const adminSettingsSchema = gallerySettingsSchema.extend({
+  videoSound: z.boolean(),
+  maxVideoDurationMs: z.int().min(5_000).max(600_000),
+});
+
+export type AdminSettings = z.infer<typeof adminSettingsSchema>;
+
+export const DEFAULT_ADMIN_SETTINGS: AdminSettings = {
+  ...DEFAULT_GALLERY_SETTINGS,
+  videoSound: false,
+  maxVideoDurationMs: 60_000,
+};
+
 /** `PATCH /api/settings` accepts any non-empty subset of the settings. */
-export const gallerySettingsUpdateInputSchema = gallerySettingsSchema
+export const gallerySettingsUpdateInputSchema = adminSettingsSchema
   .partial()
   .refine(
     (update) => Object.values(update).some((value) => value !== undefined),
