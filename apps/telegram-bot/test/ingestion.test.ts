@@ -13,6 +13,7 @@ import {
 } from '@home-gallery/shared-types';
 import { describe, expect, it, vi } from 'vitest';
 
+import type { WatchedConversion } from '../src/conversion-watcher.js';
 import {
   createTelegramIngestionHandler,
   type TelegramGateway,
@@ -136,7 +137,8 @@ const createHarness = (
     return 43;
   });
   const conversionWatcher = {
-    watch: vi.fn(() => {
+    watch: vi.fn((_conversion: WatchedConversion) => {
+      void _conversion;
       calls.push('watch');
     }),
   };
@@ -605,8 +607,11 @@ describe('Telegram video ingestion', () => {
       mediaId: VIDEO_RECORD.id,
       chatId: PHOTO_MESSAGE.chatId,
       messageId: 42,
-      processingReplyId: 43,
+      processingReply: expect.any(Promise),
     });
+    await expect(
+      harness.conversionWatcher.watch.mock.calls[0]?.[0].processingReply,
+    ).resolves.toBe(43);
     expect(harness.deleteMessage).not.toHaveBeenCalled();
   });
 
@@ -618,11 +623,29 @@ describe('Telegram video ingestion', () => {
     await expect(harness.handler(videoMessage())).resolves.toBe('processing');
 
     expect(harness.reply).toHaveBeenCalledOnce();
-    expect(harness.conversionWatcher.watch).toHaveBeenCalledExactlyOnceWith({
-      mediaId: VIDEO_RECORD.id,
-      chatId: PHOTO_MESSAGE.chatId,
-      messageId: 42,
-    });
+    await expect(
+      harness.conversionWatcher.watch.mock.calls[0]?.[0].processingReply,
+    ).resolves.toBeUndefined();
+  });
+
+  it('hands over a processing reply that Telegram accepts too late', async () => {
+    const harness = createHarness();
+    harness.uploadMedia.mockResolvedValueOnce(VIDEO_RECORD);
+    let accept = (): void => undefined;
+    harness.reply.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          accept = () => resolve(43);
+        }),
+    );
+
+    // The harness waits 100 ms for the reply and then finishes the handler.
+    await expect(harness.handler(videoMessage())).resolves.toBe('processing');
+    accept();
+
+    await expect(
+      harness.conversionWatcher.watch.mock.calls[0]?.[0].processingReply,
+    ).resolves.toBe(43);
   });
 
   it.each(SUPPORTED_VIDEO_UPLOAD_MIME_TYPES)(

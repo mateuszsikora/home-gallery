@@ -101,7 +101,8 @@ restart_services() {
 trap restart_services EXIT
 
 if [[ "$BOT_WAS_RUNNING" == true ]]; then
-  dc stop --timeout 30 telegram-bot
+  # The same limit as stop_grace_period in docker-compose.yml.
+  dc stop --timeout 150 telegram-bot
 fi
 if [[ "$SERVER_WAS_RUNNING" == true ]]; then
   dc stop --timeout 30 server

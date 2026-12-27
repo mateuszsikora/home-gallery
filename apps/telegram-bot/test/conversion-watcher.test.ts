@@ -20,7 +20,7 @@ const CONVERSION = {
   mediaId: '70f16fba-e1c2-40c6-a8c8-9f1acbe4155d',
   chatId: 123,
   messageId: 42,
-  processingReplyId: 43,
+  processingReply: Promise.resolve(43),
 } satisfies WatchedConversion;
 
 const status = (
@@ -240,7 +240,7 @@ describe('conversion watcher', () => {
       harness.watcher.watch({
         ...CONVERSION,
         messageId: 52,
-        processingReplyId: 53,
+        processingReply: Promise.resolve(53),
       });
       await poll();
 
@@ -366,11 +366,31 @@ describe('conversion watcher', () => {
       mediaId: CONVERSION.mediaId,
       chatId: 123,
       messageId: 42,
+      processingReply: Promise.resolve(undefined),
     });
 
     await poll();
 
     expect(harness.deleteMessage).toHaveBeenCalledExactlyOnceWith(123, 42);
+  });
+
+  it('removes a processing reply that arrives after the conversion', async () => {
+    const harness = createHarness();
+    harness.getMediaStatus.mockResolvedValue(status('ready'));
+    let arrive = (): void => undefined;
+    harness.watcher.watch({
+      ...CONVERSION,
+      processingReply: new Promise((resolve) => {
+        arrive = () => resolve(43);
+      }),
+    });
+    await poll();
+    expect(harness.deleteMessage.mock.calls).toEqual([[123, 42]]);
+
+    arrive();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(harness.deleteMessage).toHaveBeenLastCalledWith(123, 43);
   });
 
   it('ends every watch when stopped and accepts no new one', async () => {

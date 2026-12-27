@@ -25,8 +25,12 @@ export interface WatchedConversion {
   chatId: number;
   /** The contributor's message with the video. */
   messageId: number;
-  /** Absent when the reply could not be sent. */
-  processingReplyId?: number;
+  /**
+   * The ID of the bot's processing reply, or `undefined` when it could not be
+   * sent. Must not reject. A promise, because Telegram may accept the reply only
+   * after the bot has stopped waiting for it, and it has to be removed even so.
+   */
+  processingReply: Promise<number | undefined>;
 }
 
 export interface ConversionWatcher {
@@ -198,7 +202,7 @@ export const createConversionWatcher = (
     conversion: WatchedConversion,
     outcome: ConversionOutcome,
   ): Promise<void> => {
-    const { messageId, processingReplyId } = conversion;
+    const { messageId } = conversion;
 
     options.logger.info(
       {
@@ -229,6 +233,8 @@ export const createConversionWatcher = (
 
     // Last, so that the chat is never left without any word about the video
     // while its result still waits to be reported.
+    const processingReplyId = await conversion.processingReply;
+
     if (processingReplyId !== undefined) {
       await remove(
         conversion,

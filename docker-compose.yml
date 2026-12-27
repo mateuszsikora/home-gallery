@@ -137,6 +137,11 @@ services:
     <<: [*node-security, *app-image]
     working_dir: /app/apps/telegram-bot
     command: ['node', 'dist/main.js']
+    # A stopping bot finishes the upload under way and confirms its messages to
+    # Telegram, which would otherwise deliver them again. It exits as soon as it
+    # is done; the limit leaves room for the longest request timeout, 120 s.
+    # Keep it equal to the limits in infra/backup.sh and infra/restore.sh.
+    stop_grace_period: 150s
     environment:
       NODE_ENV: production
       HOME_GALLERY_TELEGRAM_BOT_TOKEN: ${HOME_GALLERY_TELEGRAM_BOT_TOKEN:?Set HOME_GALLERY_TELEGRAM_BOT_TOKEN}

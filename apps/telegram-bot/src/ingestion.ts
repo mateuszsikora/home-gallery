@@ -369,17 +369,14 @@ const readDownloadedMedia = async (
   ) as ArrayBuffer;
 };
 
-const attemptReply = async (
+/** Waits a limited time for a reply, and logs one that does not get through. */
+const awaitReply = async (
   options: TelegramIngestionOptions,
   message: TelegramMediaMessage,
-  text: string,
-): Promise<number | undefined> => {
+  reply: Promise<number>,
+): Promise<void> => {
   try {
-    return await withTimeout(
-      () => options.telegram.reply(message.chatId, message.messageId, text),
-      options.requestTimeoutMs,
-      'Telegram reply',
-    );
+    await withTimeout(() => reply, options.requestTimeoutMs, 'Telegram reply');
   } catch (error) {
     options.logger.warn(
       {
@@ -389,9 +386,19 @@ const attemptReply = async (
       },
       'Could not send a Telegram status reply',
     );
-    return undefined;
   }
 };
+
+const attemptReply = (
+  options: TelegramIngestionOptions,
+  message: TelegramMediaMessage,
+  text: string,
+): Promise<void> =>
+  awaitReply(
+    options,
+    message,
+    options.telegram.reply(message.chatId, message.messageId, text),
+  );
 
 /** What to answer when the server refuses a video because of the file itself. */
 const videoRefusalReply = (error: unknown): string | undefined => {
@@ -588,16 +595,17 @@ export const createTelegramIngestionHandler = (
       // more updates only once every handler of a batch has finished, so waiting
       // for the conversion here would hold up every other contributor.
       if (record.status !== 'ready') {
-        const processingReplyId = await attemptReply(
-          options,
-          message,
+        const processingReply = options.telegram.reply(
+          message.chatId,
+          message.messageId,
           'Your video is being processed. Both messages disappear once it is in the gallery.',
         );
+        await awaitReply(options, message, processingReply);
         options.conversionWatcher.watch({
           mediaId: record.id,
           chatId: message.chatId,
           messageId: message.messageId,
-          ...(processingReplyId === undefined ? {} : { processingReplyId }),
+          processingReply: processingReply.catch(() => undefined),
         });
         options.logger.info(
           { ...logContext, mediaId: record.id },

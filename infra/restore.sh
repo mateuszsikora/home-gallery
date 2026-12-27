@@ -101,6 +101,10 @@ restart_services() {
 
 trap restart_services EXIT
 
+if [[ " ${RUNNING_SERVICES[*]-} " == *" telegram-bot "* ]]; then
+  # The same limit as stop_grace_period in docker-compose.yml.
+  dc stop --timeout 150 telegram-bot
+fi
 if ((${#RUNNING_SERVICES[@]} > 0)); then
   dc stop --timeout 30 "${RUNNING_SERVICES[@]}"
 fi
