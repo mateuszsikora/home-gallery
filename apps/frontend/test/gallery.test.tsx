@@ -1678,11 +1678,15 @@ describe('video playback', () => {
   const setup = async ({
     duration = 3000,
     single = false,
+    secondVideo = false,
+    refreshIntervalMs = 30_000,
     sound = false,
     preloadImage = vi.fn(),
   }: {
     duration?: number;
     single?: boolean;
+    secondVideo?: boolean;
+    refreshIntervalMs?: number;
     sound?: boolean;
     preloadImage?: () => void;
   } = {}) => {
@@ -1698,6 +1702,7 @@ describe('video playback', () => {
       slideDurationMs: 8000,
       imageFit: 'blur',
     });
+    if (secondVideo) playlist.items[0] = videoItem(ids.second);
     playlist.items.unshift(videoItem(ids.first, duration));
     playlist.video = { sound, maxDurationMs: 60000 };
     const getPlaylist = vi.fn(async () => structuredClone(playlist));
@@ -1705,6 +1710,7 @@ describe('video playback', () => {
       <Gallery
         apiBaseUrl="http://gallery.test"
         client={{ getPlaylist }}
+        refreshIntervalMs={refreshIntervalMs}
         preloadImage={preloadImage}
       />,
     );
@@ -1754,6 +1760,55 @@ describe('video playback', () => {
     await emit(video, 'loadedmetadata');
     expect(muted).toEqual([false, true]);
     expect(currentImage().src).toBe(mediaUrl(ids.second));
+  });
+
+  it('waits five seconds after all videos refuse muted autoplay', async () => {
+    const { video, play } = await setup({ secondVideo: true });
+    play.mockRejectedValue(new Error('Blocked'));
+    await emit(video, 'loadedmetadata');
+    await emit(prepared(), 'loadedmetadata');
+    expect(play).toHaveBeenCalledTimes(2);
+    await advanceTime(4999);
+    expect(prepared()).toBeNull();
+    await advanceTime(1);
+    expect(prepared().src).toBe(mediaUrl(ids.first));
+    await emit(prepared(), 'loadedmetadata');
+    expect(play).toHaveBeenCalledTimes(3);
+  });
+
+  it('retries a lone blocked video after the same delay', async () => {
+    const { video, play } = await setup({ single: true });
+    play.mockRejectedValueOnce(new Error('Blocked'));
+    await emit(video, 'loadedmetadata');
+    await advanceTime(4999);
+    expect(prepared()).toBeNull();
+    await advanceTime(1);
+    await emit(prepared(), 'loadedmetadata');
+    expect(play).toHaveBeenCalledTimes(2);
+  });
+
+  it('reconsiders a blocked video after the next video completes', async () => {
+    const { video, play } = await setup({ secondVideo: true });
+    play.mockRejectedValueOnce(new Error('Blocked'));
+    await emit(video, 'loadedmetadata');
+    const second = prepared();
+    await emit(second, 'loadedmetadata');
+    await emit(second, 'ended');
+    expect(prepared().src).toBe(mediaUrl(ids.first));
+  });
+
+  it('shows a newly added photo during the blocked video retry delay', async () => {
+    const { video, play, playlist } = await setup({
+      secondVideo: true,
+      refreshIntervalMs: 1000,
+    });
+    play.mockRejectedValue(new Error('Blocked'));
+    await emit(video, 'loadedmetadata');
+    await emit(prepared(), 'loadedmetadata');
+    playlist.items.splice(1, 0, ...createPlaylist([ids.third]).items);
+    await advanceTime(1000);
+    expect(currentImage().src).toBe(mediaUrl(ids.third));
+    expect(play).toHaveBeenCalledTimes(2);
   });
 
   it('keeps playing after a successful muted retry', async () => {

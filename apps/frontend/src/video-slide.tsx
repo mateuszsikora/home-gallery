@@ -10,7 +10,7 @@ interface VideoSlideProps {
   sound: boolean;
   maxDurationMs: number;
   metadata: (ready: boolean) => void;
-  finished: () => void;
+  finished: (result: 'failed' | 'completed') => void;
   isCurrent: () => boolean;
 }
 
@@ -55,7 +55,7 @@ export const VideoSlide = ({
       ++attempt;
       window.clearTimeout(timer);
       video.pause();
-      finished();
+      finished('failed');
     };
     const play = async (): Promise<void> => {
       const id = ++attempt;
@@ -74,7 +74,7 @@ export const VideoSlide = ({
       ++attempt;
       window.clearTimeout(timer);
       video.pause();
-      finished();
+      finished('completed');
       // Give the gallery a turn to promote an already prepared successor.
       timer = window.setTimeout(() => {
         if (!isCurrent()) return;
