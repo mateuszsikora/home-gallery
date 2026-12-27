@@ -1816,6 +1816,68 @@ describe('video playback', () => {
     },
   );
 
+  it.each(['media error', 'metadata timeout', 'settings refresh'])(
+    'continues retrying a lone video after a retry is interrupted by a %s',
+    async (interruption) => {
+      const { video, play, playlist } = await setup({
+        single: true,
+        refreshIntervalMs: 1000,
+      });
+      await emit(video, 'loadedmetadata');
+      await emit(video, 'error');
+      await advanceTime(5000);
+      const retry = prepared();
+      expect(retry.src).toBe(mediaUrl(ids.first));
+      if (interruption === 'media error') {
+        await emit(retry, 'error');
+      } else if (interruption === 'metadata timeout') {
+        await advanceTime(5000);
+      } else {
+        playlist.settings.slideDurationMs = 9000;
+        await advanceTime(1000);
+      }
+      expect(retry).not.toBeInTheDocument();
+      await advanceTime(4999);
+      expect(prepared()).toBeNull();
+      await advanceTime(1);
+      const recovered = prepared();
+      expect(recovered).not.toBeNull();
+      await emit(recovered, 'loadedmetadata');
+      expect(recovered.dataset.state).toBe('current');
+      expect(play).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('keeps retrying the failed current video while the other clip stays broken', async () => {
+    const { video } = await setup({ secondVideo: true });
+    await emit(video, 'loadedmetadata');
+    await emit(video, 'error');
+    await emit(prepared(), 'error');
+    for (let pass = 0; pass < 2; pass++) {
+      await advanceTime(5000);
+      expect(prepared().src).toBe(mediaUrl(ids.second));
+      await emit(prepared(), 'error');
+      expect(prepared()).not.toBeNull();
+      expect(prepared().src).toBe(mediaUrl(ids.first));
+      if (pass === 0) await emit(prepared(), 'error');
+    }
+    const recovered = prepared();
+    await emit(recovered, 'loadedmetadata');
+    expect(recovered.dataset.state).toBe('current');
+  });
+
+  it('preserves a healthy replay while a broken photo is retried', async () => {
+    const preloadImage = vi.fn().mockRejectedValue(new Error('Unavailable'));
+    const { video } = await setup({ preloadImage });
+    await emit(video, 'loadedmetadata');
+    await emit(video, 'ended');
+    await advanceTime(5000);
+    await advanceTime(5000);
+    expect(preloadImage.mock.calls.length).toBeGreaterThan(1);
+    expect(video.dataset.state).toBe('current');
+    expect(prepared()).toBeNull();
+  });
+
   it('reconsiders a blocked video after the next video completes', async () => {
     const { video, play } = await setup({ secondVideo: true });
     play.mockRejectedValueOnce(new Error('Blocked'));

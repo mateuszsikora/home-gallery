@@ -358,9 +358,12 @@ export const Gallery = ({
   const [preparedSlides, setPreparedSlides] = useState<
     readonly PreparedSlide[]
   >([]);
-  // Completion survives candidate rebuilds, including a poll adding a second item.
+  // Reset skipped sources each pass, but keep the displayed slide's result
+  // across failed metadata retries and playlist refreshes.
   const failedVideos = useRef(new Set<string>());
-  const finishedVideo = useRef<number | undefined>(undefined);
+  const finishedVideo = useRef<{ key: number; failed: boolean } | undefined>(
+    undefined,
+  );
   const wakeVideo = useRef<(() => void) | undefined>(undefined);
   const nextSlideKey = useRef(0);
   const preloadTimeouts = useRef(new Map<string, number>());
@@ -534,9 +537,8 @@ export const Gallery = ({
         // A lone video replays on its own. Keep listening for failures on
         // every replay so the normal retry delay can recover the display.
         const shouldAdvance = (): boolean =>
-          ordered.length === 1
-            ? failedVideos.current.has(current.source)
-            : finishedVideo.current === current.key;
+          finishedVideo.current?.key === current.key &&
+          (ordered.length > 1 || finishedVideo.current.failed);
         while (!disposed && !shouldAdvance()) {
           await new Promise<void>((resolve) => {
             wakeVideo.current = resolve;
@@ -602,7 +604,10 @@ export const Gallery = ({
           if (displayed.current !== prepared) return;
           if (result === 'failed') failedVideos.current.add(prepared.source);
           else failedVideos.current.clear();
-          finishedVideo.current = prepared.key;
+          finishedVideo.current = {
+            key: prepared.key,
+            failed: result === 'failed',
+          };
           wakeVideo.current?.();
           wakeVideo.current = undefined;
         },
@@ -738,11 +743,15 @@ export const Gallery = ({
           await delay(RETRY_DELAY_MS);
           if (disposed) return;
           // A failed current clip also gets another chance on the next pass.
-          const current = ordered.find(
-            (slide) => slide.source === displayed.current?.source,
-          );
-          if (current && failedVideos.current.has(current.source))
-            candidates.push(current);
+          if (
+            finishedVideo.current?.failed &&
+            finishedVideo.current.key === displayed.current?.key
+          ) {
+            const current = ordered.find(
+              (slide) => slide.source === displayed.current?.source,
+            );
+            if (current) candidates.push(current);
+          }
           failedVideos.current.clear();
         }
       }
