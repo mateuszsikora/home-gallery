@@ -174,7 +174,7 @@ HOME_GALLERY_INGESTION_TOKEN="<server-ingestion-token>" \
 npm run start --workspace @home-gallery/telegram-bot
 ```
 
-Keep `HOME_GALLERY_TELEGRAM_MAX_DOWNLOAD_BYTES` at or below the server's `HOME_GALLERY_MAX_UPLOAD_BYTES` so oversized responses are rejected before they are buffered for upload.
+Keep `HOME_GALLERY_TELEGRAM_MAX_DOWNLOAD_BYTES` at or below the server's [upload size limit](docs/DEPLOYMENT.md#upload-size-limit) so oversized responses are rejected before they are buffered for upload.
 
 `npm run test:compose` exercises upload, restart persistence, backup, and restore in a disposable Compose project.
 

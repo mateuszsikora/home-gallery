@@ -45,7 +45,7 @@ export const DEFAULT_GALLERY_SETTINGS: GallerySettings = {
   imageFit: 'blur',
 };
 
-/** The upper bound matches `client_max_body_size` in `docker/web.conf`. */
+/** `client_max_body_size` in `docker/web.conf` has to stay above the maximum. */
 export const MIN_UPLOAD_LIMIT_BYTES = 1024 * 1024;
 export const MAX_UPLOAD_LIMIT_BYTES = 1024 * 1024 * 1024;
 

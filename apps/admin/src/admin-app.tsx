@@ -390,6 +390,9 @@ export const AdminApp = ({
   const errorRef = useRef<HTMLDivElement>(null);
   /** Counts changes made here, which a list requested earlier does not have. */
   const mediaChanges = useRef(0);
+  /** For the background refresh, which outlives the render that started it. */
+  const busyActionRef = useRef<string>(undefined);
+  busyActionRef.current = busyAction;
 
   const clientFactory = useMemo(
     () =>
@@ -552,7 +555,13 @@ export const AdminApp = ({
           setMedia(items);
         }
       } catch (reason) {
-        if (!cancelled && isUnauthorized(reason)) {
+        // The server checks the session only when an upload starts. Signing out
+        // now would hide its result, so a later refresh does it instead.
+        if (
+          !cancelled &&
+          isUnauthorized(reason) &&
+          busyActionRef.current === undefined
+        ) {
           signOut('Your session expired. Open the studio again to continue.');
           return;
         }
@@ -767,9 +776,9 @@ export const AdminApp = ({
         // The status is enough here, because a proxy in front of the server can
         // refuse the largest files itself, without an error code.
         setError(
-          `${file.name} is too large. ${
-            reason.code === undefined ? '' : `${reason.message}. `
-          }You can change the limit under Uploads on this page.`,
+          reason.code === undefined
+            ? `${file.name} is too large for a proxy in front of the server. The proxy can have a lower limit than the one under Uploads on this page.`
+            : `${file.name} is too large. ${reason.message}. You can change the limit under Uploads on this page.`,
         );
       } else {
         handleActionFailure(reason, 'The file could not be uploaded.');
@@ -1308,6 +1317,7 @@ export const AdminApp = ({
                                     aria-label={`Play ${item.originalFilename}`}
                                     className="media__play"
                                     onClick={() => {
+                                      clearMessages();
                                       setPlayingId(item.id);
                                     }}
                                     type="button"

@@ -85,7 +85,7 @@ The other project's output must remain unchanged, and Home Gallery must bind onl
 
 One limit applies to every photo and video, whether it comes from the administration application, Telegram, or another client. `HOME_GALLERY_MAX_UPLOAD_BYTES` sets the default, 25 MiB unless you change it. Many phone videos are larger, so raise the limit before you upload them: open **Uploads** in the administration application and save a value from 1 to 1024 MiB. It overrides the environment variable, applies to the next upload, and needs no restart. **Use server default** removes it again.
 
-Telegram bots cannot download files above 20 MB, whatever the limit is. The bundled web proxy refuses requests above 1 GiB. If you put another reverse proxy in front of it, that proxy must accept requests as large as your limit.
+Telegram bots cannot download files above 20 MB, whatever the limit is. The bundled web proxy accepts requests up to 1025 MiB, which leaves room for a file of the largest size and the form fields sent with it. If you put another reverse proxy in front of it, that proxy must accept requests slightly larger than your limit.
 
 ## Video on a kiosk display
 

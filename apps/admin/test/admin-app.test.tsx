@@ -1018,6 +1018,37 @@ describe('AdminApp', () => {
       expect(mocks.listMedia).toHaveBeenCalledTimes(3);
     });
 
+    it('waits for a running upload before it ends an expired session', async () => {
+      const mocks = createClientMocks([video({ status: 'processing' })]);
+      await openStudio(mocks.client);
+
+      let finishUpload: (record: MediaRecord) => void = () => undefined;
+      mocks.uploadMedia.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishUpload = resolve;
+        }),
+      );
+      uploadFile(new File(['image'], 'summer.jpg'));
+      mocks.listMedia.mockRejectedValue(
+        new HomeGalleryApiError(401, 'Session expired'),
+      );
+      await advance(REFRESH_MS);
+
+      expect(mocks.listMedia).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Uploading…' })).toBeDisabled();
+
+      await act(async () => finishUpload(firstMedia));
+      expect(
+        screen.getByText('summer.jpg was uploaded and added to the gallery.'),
+      ).toBeVisible();
+
+      await advance(REFRESH_MS);
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Your session expired',
+      );
+    });
+
     it('drops a list that was requested before a deletion', async () => {
       const processing = video({ status: 'processing' });
       const mocks = createClientMocks([firstMedia, processing]);
@@ -1127,6 +1158,12 @@ describe('AdminApp', () => {
         'beach.mov could not be played.',
       );
       expect(card.getByRole('img')).toBeVisible();
+
+      // A retry starts without the old message, and announces its own failure.
+      fireEvent.click(card.getByRole('button', { name: 'Play beach.mov' }));
+      expect(screen.queryByRole('alert')).toBeNull();
+      fireEvent.error(card.getByLabelText('Video beach.mov'));
+      expect(await screen.findByRole('alert')).toHaveFocus();
     });
   });
 
@@ -1235,7 +1272,7 @@ describe('AdminApp', () => {
       [
         'a proxy',
         new HomeGalleryApiError(413, 'Home Gallery request failed (413)'),
-        'beach.mov is too large. You can change the limit under Uploads on this page.',
+        'beach.mov is too large for a proxy in front of the server. The proxy can have a lower limit than the one under Uploads on this page.',
       ],
     ])('is named when %s refuses a file', async (_source, refusal, message) => {
       const mocks = createClientMocks([]);
