@@ -379,6 +379,8 @@ export const AdminApp = ({
   const [busyAction, setBusyAction] = useState<string>();
   const [deleteCandidate, setDeleteCandidate] = useState<string>();
   const [playingId, setPlayingId] = useState<string>();
+  /** The session was found expired while an action was still running. */
+  const [expiryPending, setExpiryPending] = useState(false);
   const [selectedFileName, setSelectedFileName] = useState<string>();
   const [previewFailures, setPreviewFailures] = useState<Set<string>>(
     () => new Set(),
@@ -505,6 +507,7 @@ export const AdminApp = ({
     setUploadLimit(undefined);
     setUploadLimitDraft('');
     setPlayingId(undefined);
+    setExpiryPending(false);
     setBusyAction(undefined);
     setDeleteCandidate(undefined);
     setSelectedFileName(undefined);
@@ -529,7 +532,9 @@ export const AdminApp = ({
   // Only the list is loaded again: `openStudio` would also replace the drafts
   // somebody is typing in.
   useEffect(() => {
-    if (phase !== 'ready' || processingIds.length === 0) {
+    // A pending expiry needs another request even if the action that delayed it
+    // removed the last converting video.
+    if (phase !== 'ready' || (processingIds.length === 0 && !expiryPending)) {
       return;
     }
 
@@ -541,6 +546,10 @@ export const AdminApp = ({
 
       try {
         const items = await listAllMedia(client);
+
+        if (!cancelled) {
+          setExpiryPending(false);
+        }
 
         // A list from before a change made here would undo it on the screen.
         if (!cancelled && changesBefore === mediaChanges.current) {
@@ -557,13 +566,13 @@ export const AdminApp = ({
       } catch (reason) {
         // The server checks the session only when an upload starts. Signing out
         // now would hide its result, so a later refresh does it instead.
-        if (
-          !cancelled &&
-          isUnauthorized(reason) &&
-          busyActionRef.current === undefined
-        ) {
-          signOut('Your session expired. Open the studio again to continue.');
-          return;
+        if (!cancelled && isUnauthorized(reason)) {
+          if (busyActionRef.current === undefined) {
+            signOut('Your session expired. Open the studio again to continue.');
+            return;
+          }
+
+          setExpiryPending(true);
         }
         // Anything else may pass, and nobody asked for this request.
       }
@@ -585,7 +594,7 @@ export const AdminApp = ({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [client, phase, processingIds.join()]);
+  }, [client, expiryPending, phase, processingIds.join()]);
 
   const authenticate = async (
     event: FormEvent<HTMLFormElement>,

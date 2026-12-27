@@ -1049,6 +1049,35 @@ describe('AdminApp', () => {
       );
     });
 
+    it('still ends an expired session after the last converting video is deleted', async () => {
+      const mocks = createClientMocks([video({ status: 'processing' })]);
+      await openStudio(mocks.client);
+
+      let finishDelete: () => void = () => undefined;
+      mocks.deleteMedia.mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          finishDelete = resolve;
+        }),
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Delete beach.mov' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Delete video' }));
+      mocks.listMedia.mockRejectedValue(
+        new HomeGalleryApiError(401, 'Session expired'),
+      );
+      await advance(REFRESH_MS);
+      expect(screen.queryByRole('alert')).toBeNull();
+
+      await act(async () => finishDelete());
+      expect(
+        screen.getByText('beach.mov was permanently deleted.'),
+      ).toBeVisible();
+
+      await advance(REFRESH_MS);
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Your session expired',
+      );
+    });
+
     it('drops a list that was requested before a deletion', async () => {
       const processing = video({ status: 'processing' });
       const mocks = createClientMocks([firstMedia, processing]);
