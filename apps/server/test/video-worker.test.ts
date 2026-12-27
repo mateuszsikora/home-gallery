@@ -370,6 +370,73 @@ exec '${FFMPEG}' "$@"
     expect(await mediaFiles()).toEqual(filesOf(record));
   });
 
+  it('keeps a ready video when its temporary files cannot be removed', async () => {
+    await set('no-preview');
+    const createTemporaryFile = app.mediaStorage.createTemporaryFile;
+    const record = await storeUnconverted();
+    vi.spyOn(app.mediaStorage, 'createTemporaryFile').mockImplementation(
+      async () => ({
+        ...(await createTemporaryFile()),
+        discard: () => Promise.reject(new Error('simulated I/O error')),
+      }),
+    );
+
+    app.videoWorker.enqueue(record);
+    await app.videoWorker.finished;
+
+    expect(app.mediaRepository.findById(record.id)?.status).toBe('ready');
+    expect(await mediaFiles()).toEqual([record.storedFilename]);
+
+    const stored = await readFile(
+      app.mediaStorage.resolveMediaPath(record.storedFilename),
+    );
+    const response = await app.inject({
+      url: API_ROUTES.mediaContentById(record.id),
+      headers: { range: 'bytes=0-99' },
+    });
+    expect(response.statusCode).toBe(206);
+    expect(response.rawPayload.equals(stored.subarray(0, 100))).toBe(true);
+  });
+
+  it('converts again after a restart when success cannot be recorded', async () => {
+    vi.spyOn(app.mediaRepository, 'markReady').mockImplementationOnce(() => {
+      throw new Error('simulated SQLITE_BUSY');
+    });
+    const record = await uploadVideo();
+    await app.videoWorker.finished;
+
+    expect(app.mediaRepository.findById(record.id)?.status).toBe('processing');
+    expect(await mediaFiles()).toContain(videoSourceFilename(record.id));
+
+    await restart();
+    await app.videoWorker.finished;
+
+    expect(app.mediaRepository.findById(record.id)?.status).toBe('ready');
+    expect(await mediaFiles()).toEqual(filesOf(record));
+    expect(
+      (await app.inject(API_ROUTES.mediaContentById(record.id))).statusCode,
+    ).toBe(200);
+  });
+
+  it('fails a video whose result cannot be stored', async () => {
+    const createTemporaryFile = app.mediaStorage.createTemporaryFile;
+    const record = await storeUnconverted();
+    vi.spyOn(app.mediaStorage, 'createTemporaryFile').mockImplementation(
+      async () => ({
+        ...(await createTemporaryFile()),
+        commit: () => Promise.reject(new Error('simulated full disk')),
+      }),
+    );
+
+    app.videoWorker.enqueue(record);
+    await app.videoWorker.finished;
+
+    expect(app.mediaRepository.findById(record.id)?.failureCode).toBe(
+      'internal',
+    );
+    expect(await mediaFiles()).toEqual([]);
+  });
+
   it('keeps the original when the outcome cannot be recorded', async () => {
     await set('fail', '1');
     vi.spyOn(app.mediaRepository, 'markFailed').mockImplementation(() => {

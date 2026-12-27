@@ -5,8 +5,14 @@ import type {
 } from '@home-gallery/shared-types';
 import type { FastifyBaseLogger } from 'fastify';
 
-import type { MediaRepository } from '../database/media-repository.js';
-import type { MediaStorage } from '../storage/media-storage.js';
+import type {
+  ConvertedMedia,
+  MediaRepository,
+} from '../database/media-repository.js';
+import type {
+  MediaStorage,
+  TemporaryMediaFile,
+} from '../storage/media-storage.js';
 import { createVideoThumbnail, thumbnailFilename } from './thumbnails.js';
 import {
   convertVideo,
@@ -85,6 +91,14 @@ export const removeStaleVideoSources = async ({
   }
 };
 
+/** A finished conversion whose files are not published yet. */
+interface Conversion {
+  converted: ConvertedMedia;
+  video: TemporaryMediaFile;
+  /** Absent when the preview could not be made. */
+  thumbnail?: TemporaryMediaFile;
+}
+
 /** The file cannot be converted, however often it is tried. */
 const UNREADABLE_ERRORS = [
   InvalidVideoError,
@@ -150,8 +164,10 @@ export const startVideoWorker = ({
     code: MediaFailureCode,
     error?: unknown,
   ): Promise<void> => {
-    // The row comes first: without it the original is all there is to retry.
-    mediaRepository.markFailed(record.id, code);
+    // The files go only once the row says so. Until then the original is all
+    // there is to retry, and a row that is not `processing` may need the others.
+    if (mediaRepository.markFailed(record.id, code) === undefined) return;
+
     log.error(
       { err: error, mediaId: record.id, failureCode: code },
       'Could not convert a video',
@@ -171,66 +187,65 @@ export const startVideoWorker = ({
     );
   };
 
+  /** Writes the converted video and its preview to temporary files. */
   const convert = async (
     record: MediaRecord,
+    createTemporaryFile: () => Promise<TemporaryMediaFile>,
     signal: AbortSignal,
-  ): Promise<void> => {
-    const video = await mediaStorage.createTemporaryFile();
-    const thumbnail = await mediaStorage.createTemporaryFile();
+  ): Promise<Conversion> => {
+    const video = await createTemporaryFile();
+    const converted = await convertVideo(
+      mediaStorage.resolveMediaPath(videoSourceFilename(record.id)),
+      video.path,
+      { signal },
+    );
 
     try {
-      const converted = await convertVideo(
-        mediaStorage.resolveMediaPath(videoSourceFilename(record.id)),
+      const thumbnail = await createTemporaryFile();
+      await createVideoThumbnail(
+        mediaStorage,
         video.path,
-        { signal },
+        thumbnail.path,
+        signal,
       );
-      let hasThumbnail = true;
-
-      try {
-        await createVideoThumbnail(
-          mediaStorage,
-          video.path,
-          thumbnail.path,
-          signal,
-        );
-      } catch (error) {
-        signal.throwIfAborted();
-        withoutPreview(record, error);
-        hasThumbnail = false;
-      }
-
+      return { converted, video, thumbnail };
+    } catch (error) {
       signal.throwIfAborted();
-
-      if (mediaRepository.findById(record.id) === undefined) return;
-
-      await video.commit(record.storedFilename);
-
-      if (hasThumbnail) {
-        try {
-          await thumbnail.commit(thumbnailFilename(record.storedFilename));
-        } catch (error) {
-          withoutPreview(record, error);
-        }
-      }
-
-      // The next start converts the video again and replaces both files.
-      if (abandoned) return;
-
-      if (mediaRepository.markReady(record.id, converted) === undefined) {
-        // Deleted while the files were being published.
-        await removeFiles(record, publishedFilenames(record));
-      }
-
-      await removeFiles(record, [videoSourceFilename(record.id)]);
-    } finally {
-      await Promise.all([video.discard(), thumbnail.discard()]);
+      withoutPreview(record, error);
+      return { converted, video };
     }
   };
 
+  const publish = async (
+    record: MediaRecord,
+    { video, thumbnail }: Conversion,
+  ): Promise<void> => {
+    await video.commit(record.storedFilename);
+
+    try {
+      await thumbnail?.commit(thumbnailFilename(record.storedFilename));
+    } catch (error) {
+      withoutPreview(record, error);
+    }
+  };
+
+  /**
+   * Takes one video from its original to its final state. Only an error of the
+   * conversion, or of storing its result, fails the video. One of the database
+   * does not: it leaves the row and the original as they are, and the next start
+   * tries again.
+   */
   const processRecord = async (
     record: MediaRecord,
     signal: AbortSignal,
   ): Promise<void> => {
+    const temporaries: TemporaryMediaFile[] = [];
+    const createTemporaryFile = async (): Promise<TemporaryMediaFile> => {
+      const temporary = await mediaStorage.createTemporaryFile();
+      temporaries.push(temporary);
+      return temporary;
+    };
+
     try {
       const attempts = mediaRepository.countConversionAttempt(record.id);
 
@@ -241,8 +256,11 @@ export const startVideoWorker = ({
         return;
       }
 
+      let conversion: Conversion;
+
       try {
-        await convert(record, signal);
+        conversion = await convert(record, createTemporaryFile, signal);
+        signal.throwIfAborted();
       } catch (error) {
         if (abandoned) return;
 
@@ -251,14 +269,46 @@ export const startVideoWorker = ({
         } else {
           await fail(record, toFailureCode(error), error);
         }
+        return;
       }
+
+      if (mediaRepository.findById(record.id) === undefined) return;
+
+      try {
+        await publish(record, conversion);
+      } catch (error) {
+        if (!abandoned) await fail(record, 'internal', error);
+        return;
+      }
+
+      // The next start converts the video again and replaces both files.
+      if (abandoned) return;
+
+      if (
+        mediaRepository.markReady(record.id, conversion.converted) === undefined
+      ) {
+        // Deleted while the files were being published.
+        await removeFiles(record, publishedFilenames(record));
+      }
+
+      await removeFiles(record, [videoSourceFilename(record.id)]);
     } catch (error) {
-      // The database refused a write. The row stays as it is, and with it the
-      // original, so the next start tries again.
       log.error(
         { err: error, mediaId: record.id },
-        'Could not record the state of a video conversion',
+        'Could not record the state of a video; the next start converts it again',
       );
+    } finally {
+      for (const temporary of temporaries) {
+        try {
+          await temporary.discard();
+        } catch (error) {
+          // Startup empties the temporary directory.
+          log.warn(
+            { err: error, mediaId: record.id },
+            'Could not remove a temporary file of a video',
+          );
+        }
+      }
     }
   };
 
