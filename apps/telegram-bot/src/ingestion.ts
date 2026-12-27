@@ -5,6 +5,7 @@ import {
 import {
   SUPPORTED_UPLOAD_MIME_TYPES,
   SUPPORTED_VIDEO_UPLOAD_MIME_TYPES,
+  type MediaRecord,
   type SupportedUploadMimeType,
   type SupportedVideoUploadMimeType,
   type TelegramContributorRegistration,
@@ -287,6 +288,17 @@ export const withTimeout = async <Value>(
   }
 };
 
+/** Runs tasks one after another, whether or not the previous one succeeded. */
+const createSequentialQueue = () => {
+  let last: Promise<unknown> = Promise.resolve();
+
+  return <Value>(task: () => Promise<Value>): Promise<Value> => {
+    const result = last.then(task);
+    last = result.catch(() => undefined);
+    return result;
+  };
+};
+
 /**
  * Reads Telegram media without allowing an absent or dishonest Content-Length
  * header to make the bot buffer an unbounded response in memory.
@@ -392,6 +404,9 @@ export const createTelegramIngestionHandler = (
     TELEGRAM_BOT_API_MAX_DOWNLOAD_BYTES,
     options.maxDownloadBytes,
   );
+  // Telegraf handles a whole batch of messages at the same time, and every
+  // transfer holds its file in memory. Videos are large, so they take turns.
+  const enqueueVideo = createSequentialQueue();
 
   return async (message) => {
     const logContext = {
@@ -490,7 +505,8 @@ export const createTelegramIngestionHandler = (
       return 'too-long';
     }
 
-    try {
+    const isVideo = videoMimeTypes.has(selectedMedia.mimeType);
+    const transfer = async (): Promise<MediaRecord> => {
       const fileUrl = await withTimeout(
         () => options.telegram.getFileLink(selectedMedia.fileId),
         options.requestTimeoutMs,
@@ -518,7 +534,7 @@ export const createTelegramIngestionHandler = (
       );
       const file = new Blob([bytes], { type: selectedMedia.mimeType });
 
-      const record = await withTimeout(
+      return withTimeout(
         () =>
           options.homeGalleryClient.uploadMedia({
             file,
@@ -530,6 +546,10 @@ export const createTelegramIngestionHandler = (
         options.requestTimeoutMs,
         'Home Gallery upload',
       );
+    };
+
+    try {
+      const record = await (isVideo ? enqueueVideo(transfer) : transfer());
 
       // Only a stored and converted file replaces the message. Telegraf asks for
       // more updates only once every handler of a batch has finished, so waiting
@@ -562,9 +582,7 @@ export const createTelegramIngestionHandler = (
       options.logger.info(logContext, 'Uploaded Telegram media');
       return 'uploaded';
     } catch (error) {
-      const refusal = videoMimeTypes.has(selectedMedia.mimeType)
-        ? videoRefusalReply(error)
-        : undefined;
+      const refusal = isVideo ? videoRefusalReply(error) : undefined;
 
       if (refusal !== undefined) {
         options.logger.info(

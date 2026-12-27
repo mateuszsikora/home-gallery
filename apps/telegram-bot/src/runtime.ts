@@ -58,16 +58,21 @@ const toFile = (file: {
   ...(file.file_size === undefined ? {} : { fileSize: file.file_size }),
 });
 
+/** The most updates Telegram returns at once, which Telegraf does not change. */
+const MAX_BATCH_UPDATES = 100;
+
 export const createTelegramBot = (
   config: TelegramBotConfig,
   logger: BotLogger = createConsoleLogger(),
 ): RunningTelegramBot => {
   const bot = new Telegraf(config.botToken, {
-    // Ingestion performs up to seven sequential bounded operations, including
-    // contributor registration and a failure reply. Keep Telegraf's outer
-    // deadline above those inner limits so it never abandons a handler that is
-    // still completing its cleanup path.
-    handlerTimeout: config.requestTimeoutMs * 7 + 1_000,
+    // Ingestion performs up to seven bounded operations, including contributor
+    // registration and a failure reply. Four of them move the file, and a video
+    // may first wait for those of every other video in its batch. Keep
+    // Telegraf's outer deadline above those inner limits so it never abandons a
+    // handler that is still waiting or completing its cleanup path.
+    handlerTimeout:
+      config.requestTimeoutMs * (3 + 4 * MAX_BATCH_UPDATES) + 1_000,
   });
   const secrets = [config.botToken, config.ingestionToken];
   const homeGalleryClient = createHomeGalleryClient({
@@ -82,7 +87,11 @@ export const createTelegramBot = (
     },
     reply: async (chatId, messageId, text) => {
       const sent = await bot.telegram.sendMessage(chatId, text, {
-        reply_parameters: { message_id: messageId },
+        reply_parameters: {
+          message_id: messageId,
+          // The contributor may have deleted the message in the meantime.
+          allow_sending_without_reply: true,
+        },
       });
       return sent.message_id;
     },

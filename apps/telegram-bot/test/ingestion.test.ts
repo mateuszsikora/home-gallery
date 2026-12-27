@@ -688,6 +688,79 @@ describe('Telegram video ingestion', () => {
     ).resolves.toBe('processing');
   });
 
+  it('transfers one video at a time and lets a photo pass', async () => {
+    const harness = createHarness();
+    const uploads: { name: string; fail: () => void; finish: () => void }[] =
+      [];
+    harness.uploadMedia.mockImplementation(({ originalFilename, file }) => {
+      if (file.type === 'image/jpeg') {
+        return Promise.resolve(MEDIA_RECORD);
+      }
+
+      return new Promise((resolve, reject) => {
+        uploads.push({
+          name: originalFilename,
+          finish: () => resolve(VIDEO_RECORD),
+          fail: () => reject(new Error('API unavailable')),
+        });
+      });
+    });
+    const send = (messageId: number) =>
+      harness.handler({ ...videoMessage(), messageId });
+
+    const results = [send(1), send(2), send(3)];
+    await vi.waitFor(() => expect(uploads).toHaveLength(1));
+
+    await expect(harness.handler(PHOTO_MESSAGE)).resolves.toBe('uploaded');
+    // Waiting videos have not even been looked up, so they hold no memory.
+    expect(harness.getFileLink.mock.calls).toEqual([['video-file'], ['large']]);
+
+    uploads[0]!.fail();
+    await expect(results[0]).resolves.toBe('failed');
+    await vi.waitFor(() => expect(uploads).toHaveLength(2));
+    uploads[1]!.finish();
+    await expect(results[1]).resolves.toBe('processing');
+    await vi.waitFor(() => expect(uploads).toHaveLength(3));
+    uploads[2]!.finish();
+    await expect(results[2]).resolves.toBe('processing');
+
+    expect(uploads.map(({ name }) => name)).toEqual([
+      'telegram-video-1.mp4',
+      'telegram-video-2.mp4',
+      'telegram-video-3.mp4',
+    ]);
+  });
+
+  it('starts the timeouts of a video only when its turn comes', async () => {
+    vi.useFakeTimers();
+
+    try {
+      const harness = createHarness();
+      // The harness allows 100 ms for each operation.
+      harness.uploadMedia.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            setTimeout(() => resolve(VIDEO_RECORD), 80);
+          }),
+      );
+
+      const results = Promise.all(
+        [1, 2, 3].map((messageId) =>
+          harness.handler({ ...videoMessage(), messageId }),
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(240);
+
+      await expect(results).resolves.toEqual([
+        'processing',
+        'processing',
+        'processing',
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   const refusal = (status: number, code: ApiErrorCode, text: string) =>
     new HomeGalleryApiError(status, text, createApiErrorBody(code, text));
 

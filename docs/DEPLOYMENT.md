@@ -64,7 +64,9 @@ Media from a contributor who is pending or rejected is never looked up or downlo
 
 ### Videos from Telegram
 
-The bot accepts video messages and MP4 or QuickTime documents. It asks the server every 5 seconds how a conversion is going, and keeps asking while the server is unavailable. The video message is deleted only when the video is ready, so a failed conversion never costs the contributor the original. If an administrator deletes a video before the bot has seen its result, the message stays in the chat and only the processing reply is removed.
+The bot accepts video messages and MP4 or QuickTime documents. It asks the server every 5 seconds how a conversion is going, and keeps asking while the server is unavailable. The video message is deleted only when the video is ready, so a failed conversion never costs the contributor the original. When Telegram does not accept the result, the bot tries up to four more times within about 13 minutes, or later if Telegram asks for that. If it still cannot delete the message of a converted video, for example because it lacks that right in a group, it tells the contributor that the video is in the gallery. If an administrator deletes a video before the bot has seen its result, the message stays in the chat and only the processing reply is removed.
+
+The bot transfers one video at a time to limit its memory use, so a large album arrives gradually.
 
 The bot remembers the conversions it follows only while it runs. If it restarts in the meantime, the server still finishes the video and it still reaches the gallery, but its Telegram message and the processing reply stay in the chat, and a failed conversion is not reported there. `backup.sh` stops the bot, so a backup during a conversion has the same effect, and so does an upgrade. Look the video up in the administration application, then delete the leftover messages by hand. Do not send a converted video again, or the gallery shows it twice.
 

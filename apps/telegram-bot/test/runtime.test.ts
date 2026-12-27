@@ -92,6 +92,10 @@ const VIDEO = {
   video: { ...FILE, width: 640, height: 480, duration: 3 },
 };
 const PHOTO = { photo: [{ ...FILE, width: 1600, height: 900 }] };
+const REPLY_TO_MESSAGE = {
+  message_id: 42,
+  allow_sending_without_reply: true,
+};
 const UNSUPPORTED_REPLY =
   'Send a JPEG, PNG, WebP, HEIC, or HEIF image, or an MP4 or MOV video, to add it to the gallery.';
 
@@ -185,7 +189,7 @@ type Runtime = Awaited<ReturnType<typeof createRuntime>>;
 
 const expectOnlyReply = (runtime: Runtime, text: string): void => {
   expect(runtime.sendMessage).toHaveBeenCalledExactlyOnceWith(CHAT.id, text, {
-    reply_parameters: { message_id: 42 },
+    reply_parameters: REPLY_TO_MESSAGE,
   });
   expect(runtime.getFileLink).not.toHaveBeenCalled();
   expect(runtime.deleteMessage).not.toHaveBeenCalled();
@@ -375,7 +379,7 @@ describe('Telegram runtime video conversions', () => {
       expect(runtime.sendMessage).toHaveBeenCalledExactlyOnceWith(
         CHAT.id,
         'Your video is being processed. Both messages disappear once it is in the gallery.',
-        { reply_parameters: { message_id: 42 } },
+        { reply_parameters: REPLY_TO_MESSAGE },
       );
 
       await poll(2);
@@ -403,8 +407,8 @@ describe('Telegram runtime video conversions', () => {
     expect(runtime.sendMessage).toHaveBeenCalledTimes(2);
     expect(runtime.sendMessage).toHaveBeenLastCalledWith(
       CHAT.id,
-      expect.stringContaining('could not decode this video'),
-      { reply_parameters: { message_id: 42 } },
+      expect.stringContaining('could not be decoded'),
+      { reply_parameters: REPLY_TO_MESSAGE },
     );
     expect(runtime.deleteMessage).toHaveBeenCalledExactlyOnceWith(
       CHAT.id,

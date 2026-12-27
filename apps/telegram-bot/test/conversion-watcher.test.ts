@@ -6,11 +6,13 @@ import {
   MEDIA_FAILURE_CODES,
   type MediaStatusResponse,
 } from '@home-gallery/shared-types';
+import { TelegramError } from 'telegraf';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   CONVERSION_POLL_INTERVAL_MS,
   createConversionWatcher,
+  TELEGRAM_RETRY_DELAYS_MS,
   type WatchedConversion,
 } from '../src/conversion-watcher.js';
 
@@ -29,6 +31,17 @@ const status = (
   status: value,
   ...(failureCode === undefined ? {} : { failureCode }),
 });
+
+const telegramError = (
+  error_code: number,
+  description: string,
+  retry_after?: number,
+) =>
+  new TelegramError({
+    error_code,
+    description,
+    ...(retry_after === undefined ? {} : { parameters: { retry_after } }),
+  });
 
 const createHarness = () => {
   const getMediaStatus = vi.fn(
@@ -118,7 +131,7 @@ describe('conversion watcher', () => {
       expect(harness.reply).toHaveBeenCalledExactlyOnceWith(
         123,
         42,
-        expect.stringContaining('Your original message was kept.'),
+        expect.stringContaining('Your video is not in the gallery'),
       );
       expect(harness.deleteMessage).toHaveBeenCalledExactlyOnceWith(123, 43);
       expect(harness.getMediaStatus).toHaveBeenCalledOnce();
@@ -209,7 +222,7 @@ describe('conversion watcher', () => {
       harness.getMediaStatus.mockImplementationOnce(answer);
       harness.deleteMessage.mockImplementation(async (_chatId, messageId) => {
         if (messageId === 43) {
-          throw new Error('message to delete not found');
+          throw telegramError(400, "Bad Request: message can't be deleted");
         }
       });
       harness.watcher.watch(CONVERSION);
@@ -218,7 +231,7 @@ describe('conversion watcher', () => {
       expect(harness.logger.warn).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           messageId: 42,
-          errorMessage: 'message to delete not found',
+          errorMessage: "400: Bad Request: message can't be deleted",
         }),
         'Could not delete the processing reply of a video',
       );
@@ -236,23 +249,114 @@ describe('conversion watcher', () => {
     },
   );
 
-  it('still removes the processing reply when the step before it fails', async () => {
+  it('repeats a failure reply that Telegram rejects for the moment', async () => {
     const harness = createHarness();
-    harness.deleteMessage.mockRejectedValueOnce(new Error('unavailable'));
-    harness.getMediaStatus.mockResolvedValueOnce(status('ready'));
+    harness.getMediaStatus.mockResolvedValue(status('failed', 'unreadable'));
+    harness.reply
+      .mockRejectedValueOnce(telegramError(429, 'Too Many Requests', 20))
+      .mockRejectedValueOnce(new TypeError('fetch failed'));
     harness.watcher.watch(CONVERSION);
     await poll();
-    harness.reply.mockRejectedValueOnce(new Error('unavailable'));
-    harness.getMediaStatus.mockResolvedValueOnce(status('failed', 'internal'));
-    harness.watcher.watch({ ...CONVERSION, processingReplyId: 53 });
+
+    // Telegram asked for more time than the bot would have waited by itself.
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(harness.reply).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(harness.reply).toHaveBeenCalledTimes(2);
+    expect(harness.deleteMessage).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(TELEGRAM_RETRY_DELAYS_MS[1]!);
+    expect(harness.reply).toHaveBeenCalledTimes(3);
+    expect(harness.deleteMessage).toHaveBeenCalledExactlyOnceWith(123, 43);
+
+    await vi.runAllTimersAsync();
+    expect(harness.reply).toHaveBeenCalledTimes(3);
+    expect(harness.getMediaStatus).toHaveBeenCalledOnce();
+  });
+
+  it('repeats the deletion of a converted video', async () => {
+    const harness = createHarness();
+    harness.getMediaStatus.mockResolvedValue(status('ready'));
+    harness.deleteMessage.mockRejectedValueOnce(
+      telegramError(502, 'Bad Gateway'),
+    );
+    harness.watcher.watch(CONVERSION);
     await poll();
+    expect(harness.deleteMessage.mock.calls).toEqual([[123, 42]]);
+
+    await vi.runAllTimersAsync();
 
     expect(harness.deleteMessage.mock.calls).toEqual([
       [123, 42],
+      [123, 42],
       [123, 43],
-      [123, 53],
     ]);
-    expect(harness.logger.warn).toHaveBeenCalledTimes(2);
+    expect(harness.reply).not.toHaveBeenCalled();
+  });
+
+  it('gives up on a failure reply after a limited number of attempts', async () => {
+    const harness = createHarness();
+    harness.getMediaStatus.mockResolvedValue(status('failed', 'internal'));
+    harness.reply.mockRejectedValue(new TypeError('fetch failed'));
+    harness.watcher.watch(CONVERSION);
+
+    await vi.runAllTimersAsync();
+
+    const attempts = TELEGRAM_RETRY_DELAYS_MS.length + 1;
+    expect(harness.reply).toHaveBeenCalledTimes(attempts);
+    expect(harness.logger.warn).toHaveBeenCalledTimes(attempts);
+    expect(harness.deleteMessage).toHaveBeenCalledExactlyOnceWith(123, 43);
+  });
+
+  it('says that a video is in the gallery when its message cannot be deleted', async () => {
+    const harness = createHarness();
+    harness.getMediaStatus.mockResolvedValue(status('ready'));
+    harness.deleteMessage.mockRejectedValueOnce(
+      telegramError(400, "Bad Request: message can't be deleted"),
+    );
+    harness.watcher.watch(CONVERSION);
+
+    await poll();
+
+    expect(harness.reply).toHaveBeenCalledExactlyOnceWith(
+      123,
+      42,
+      expect.stringContaining('Your video is in the gallery'),
+    );
+    expect(harness.deleteMessage.mock.calls).toEqual([
+      [123, 42],
+      [123, 43],
+    ]);
+  });
+
+  it('is content with a video message that is already gone', async () => {
+    const harness = createHarness();
+    harness.getMediaStatus.mockResolvedValue(status('ready'));
+    harness.deleteMessage.mockRejectedValueOnce(
+      telegramError(400, 'Bad Request: message to delete not found'),
+    );
+    harness.watcher.watch(CONVERSION);
+
+    await poll();
+
+    expect(harness.reply).not.toHaveBeenCalled();
+    expect(harness.logger.warn).not.toHaveBeenCalled();
+    expect(harness.deleteMessage).toHaveBeenLastCalledWith(123, 43);
+  });
+
+  it('cancels a pending repetition when stopped', async () => {
+    const harness = createHarness();
+    harness.getMediaStatus.mockResolvedValue(status('failed', 'timeout'));
+    harness.reply.mockRejectedValue(new TypeError('fetch failed'));
+    harness.watcher.watch(CONVERSION);
+    await poll();
+    expect(vi.getTimerCount()).toBe(1);
+
+    harness.watcher.stop();
+
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(harness.reply).toHaveBeenCalledOnce();
   });
 
   it('follows a video whose processing reply could not be sent', async () => {
