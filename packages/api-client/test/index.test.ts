@@ -266,6 +266,7 @@ describe('createHomeGalleryClient', () => {
       fadeDurationMs: 1_000,
       playbackMode: 'sequential',
       imageFit: 'blur',
+      showAuthor: false,
       videoSound: false,
       maxVideoDurationMs: 60000,
       maxUploadBytes: null,

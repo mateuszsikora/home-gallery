@@ -290,10 +290,12 @@ const PhotoSlide = ({
   slide,
   state,
   layout,
+  author,
 }: {
   readonly slide: PreparedSlide;
   readonly state: 'current' | 'previous' | 'prepared';
   readonly layout: SlideLayout;
+  readonly author: string | undefined;
 }): ReactElement => {
   const image = useRef<HTMLImageElement>(null);
   const backdrop = useRef<HTMLImageElement>(null);
@@ -334,6 +336,9 @@ const PhotoSlide = ({
         src={slide.source}
         width={slide.item.width}
       />
+      {author === undefined ? null : (
+        <p className="gallery__author">{author}</p>
+      )}
     </div>
   );
 };
@@ -839,6 +844,10 @@ export const Gallery = ({
                 ? 'previous'
                 : 'prepared';
           const layout = layoutFor(slide.item);
+          // The prepared item predates later refreshes; read the name from the current playlist.
+          const author = playlist.items.find(
+            (item) => item.id === slide.item.id,
+          )?.authorName;
           if (slide.item.mimeType === 'video/mp4') {
             return (
               <VideoSlide
@@ -856,6 +865,7 @@ export const Gallery = ({
                 metadata={slide.metadata}
                 finished={slide.videoFinished}
                 isCurrent={slide.isCurrent}
+                author={author}
               />
             );
           }
@@ -865,6 +875,7 @@ export const Gallery = ({
               slide={slide}
               state={state}
               layout={layout}
+              author={author}
             />
           );
         })}

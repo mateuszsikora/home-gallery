@@ -12,6 +12,7 @@ interface VideoSlideProps {
   metadata: (ready: boolean) => void;
   finished: (result: 'failed' | 'completed') => void;
   isCurrent: () => boolean;
+  author: string | undefined;
 }
 
 export const VideoSlide = ({
@@ -25,6 +26,7 @@ export const VideoSlide = ({
   metadata,
   finished,
   isCurrent,
+  author,
 }: VideoSlideProps): ReactElement => {
   const ref = useRef<HTMLVideoElement>(null);
   const started = useRef<number | undefined>(undefined);
@@ -130,6 +132,9 @@ export const VideoSlide = ({
         onLoadedMetadata={() => metadata(true)}
         onError={() => metadata(false)}
       />
+      {author === undefined ? null : (
+        <p className="gallery__author">{author}</p>
+      )}
     </div>
   );
 };

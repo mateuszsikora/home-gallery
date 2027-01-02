@@ -1,0 +1,77 @@
+# Overlay for running Home Gallery behind an existing Traefik v3 instance.
+#
+#   docker compose --project-name home-gallery-a --env-file .env.a -f docker-compose.yml -f docker-compose.traefik.yml up -d --wait
+#
+# The gallery is reachable only with a secret: opening
+# https://<gallery host>/<access key> once sets a long-lived cookie and
+# redirects to /. Every other request without that cookie gets Traefik's 404.
+# The administration application keeps its own password and is routed as is.
+#
+# Generate the key with `openssl rand -hex 32`. It must stay hex: it is
+# embedded unescaped in a Traefik regular expression.
+#
+# Several instances can share one Traefik. Traefik router, service, and
+# middleware names are global, so every instance needs its own
+# HOME_GALLERY_TRAEFIK_PREFIX (letters, digits, and dashes, e.g. `a` and `b`)
+# and its own gallery and admin hosts. Give each instance its own project name
+# and env file as well, with its own ingestion token, Telegram bot token, and
+# HOME_GALLERY_BACKUP_DIR.
+#
+# Labels use the list form because Compose interpolates variables only in
+# values, and a list entry is one value including the label name.
+
+services:
+  server:
+    # No direct host port: /api/playlist and /media would bypass the secret.
+    ports: !reset []
+    environment:
+      # Traefik and nginx are the only proxies on these private networks.
+      HOME_GALLERY_TRUSTED_PROXIES: uniquelocal
+      HOME_GALLERY_ADMIN_SESSION_SECURE: 'true'
+
+  gallery:
+    ports: !reset []
+    networks:
+      - home-gallery
+      - traefik
+    labels:
+      - 'traefik.enable=true'
+      - 'traefik.docker.network=${HOME_GALLERY_TRAEFIK_NETWORK:-traefik}'
+      - 'traefik.http.services.${HOME_GALLERY_TRAEFIK_PREFIX:?Set HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-gallery.loadbalancer.server.port=8080'
+
+      # Secret link: set the cookie, then redirect to the gallery.
+      - 'traefik.http.routers.${HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-link.rule=Host(`${HOME_GALLERY_TRAEFIK_GALLERY_HOST:?Set HOME_GALLERY_TRAEFIK_GALLERY_HOST}`) && Path(`/${HOME_GALLERY_GALLERY_ACCESS_KEY:?Set HOME_GALLERY_GALLERY_ACCESS_KEY}`)'
+      - 'traefik.http.routers.${HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-link.priority=200'
+      - 'traefik.http.routers.${HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-link.entrypoints=${HOME_GALLERY_TRAEFIK_ENTRYPOINT:-websecure}'
+      - 'traefik.http.routers.${HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-link.tls.certresolver=${HOME_GALLERY_TRAEFIK_CERTRESOLVER:-letsencrypt}'
+      - 'traefik.http.routers.${HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-link.service=${HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-gallery'
+      - 'traefik.http.routers.${HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-link.middlewares=${HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-set-cookie,${HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-to-root'
+      - 'traefik.http.middlewares.${HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-set-cookie.headers.customresponseheaders.Set-Cookie=home_gallery_access=${HOME_GALLERY_GALLERY_ACCESS_KEY}; Path=/; Max-Age=34560000; Secure; HttpOnly; SameSite=Lax'
+      - 'traefik.http.middlewares.${HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-to-root.redirectregex.regex=.*'
+      - 'traefik.http.middlewares.${HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-to-root.redirectregex.replacement=https://${HOME_GALLERY_TRAEFIK_GALLERY_HOST}/'
+
+      # Gallery, API, and media: only with the cookie.
+      - 'traefik.http.routers.${HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-gallery.rule=Host(`${HOME_GALLERY_TRAEFIK_GALLERY_HOST}`) && HeaderRegexp(`Cookie`, `(^|;\s*)home_gallery_access=${HOME_GALLERY_GALLERY_ACCESS_KEY}(;|\z)`)'
+      - 'traefik.http.routers.${HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-gallery.priority=100'
+      - 'traefik.http.routers.${HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-gallery.entrypoints=${HOME_GALLERY_TRAEFIK_ENTRYPOINT:-websecure}'
+      - 'traefik.http.routers.${HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-gallery.tls.certresolver=${HOME_GALLERY_TRAEFIK_CERTRESOLVER:-letsencrypt}'
+      - 'traefik.http.routers.${HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-gallery.service=${HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-gallery'
+
+  admin:
+    ports: !reset []
+    networks:
+      - home-gallery
+      - traefik
+    labels:
+      - 'traefik.enable=true'
+      - 'traefik.docker.network=${HOME_GALLERY_TRAEFIK_NETWORK:-traefik}'
+      - 'traefik.http.services.${HOME_GALLERY_TRAEFIK_PREFIX:?Set HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-admin.loadbalancer.server.port=8080'
+      - 'traefik.http.routers.${HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-admin.rule=Host(`${HOME_GALLERY_TRAEFIK_ADMIN_HOST:?Set HOME_GALLERY_TRAEFIK_ADMIN_HOST}`)'
+      - 'traefik.http.routers.${HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-admin.entrypoints=${HOME_GALLERY_TRAEFIK_ENTRYPOINT:-websecure}'
+      - 'traefik.http.routers.${HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-admin.tls.certresolver=${HOME_GALLERY_TRAEFIK_CERTRESOLVER:-letsencrypt}'
+      - 'traefik.http.routers.${HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-admin.service=${HOME_GALLERY_TRAEFIK_PREFIX}-home-gallery-admin'
+
+networks:
+  traefik:
+    external: true
+    name: ${HOME_GALLERY_TRAEFIK_NETWORK:-traefik}

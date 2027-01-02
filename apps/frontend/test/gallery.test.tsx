@@ -270,6 +270,41 @@ describe('Gallery', () => {
     expect(renderedImages()).toHaveLength(1);
   });
 
+  it('labels the photo on screen when the setting changes on refresh', async () => {
+    vi.useFakeTimers();
+    const anonymous = createPlaylist([ids.first]);
+    const named: PlaylistResponse = {
+      ...anonymous,
+      items: anonymous.items.map((item) => ({ ...item, authorName: 'Ada' })),
+    };
+    const getPlaylist = vi
+      .fn()
+      .mockResolvedValueOnce(anonymous)
+      .mockResolvedValueOnce(named)
+      .mockResolvedValue(anonymous);
+
+    render(
+      <Gallery
+        apiBaseUrl="http://gallery.test"
+        client={{ getPlaylist }}
+        refreshIntervalMs={1_000}
+      />,
+    );
+    await flushPromises();
+    expect(currentImage()).toBeInTheDocument();
+    expect(screen.queryByText('Ada')).toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(screen.getByText('Ada')).toHaveClass('gallery__author');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(screen.queryByText('Ada')).toBeNull();
+  });
+
   it('uses a shuffled playback order without mutating the server order', async () => {
     vi.useFakeTimers();
     const playlist = createPlaylist([ids.first, ids.second, ids.third], {
@@ -1682,6 +1717,7 @@ describe('video playback', () => {
     refreshIntervalMs = 30_000,
     sound = false,
     preloadImage = vi.fn(),
+    authorName,
   }: {
     duration?: number;
     single?: boolean;
@@ -1689,6 +1725,7 @@ describe('video playback', () => {
     refreshIntervalMs?: number;
     sound?: boolean;
     preloadImage?: () => void;
+    authorName?: string;
   } = {}) => {
     vi.useFakeTimers();
     const play = vi
@@ -1703,7 +1740,10 @@ describe('video playback', () => {
       imageFit: 'blur',
     });
     if (secondVideo) playlist.items[0] = videoItem(ids.second);
-    playlist.items.unshift(videoItem(ids.first, duration));
+    playlist.items.unshift({
+      ...videoItem(ids.first, duration),
+      ...(authorName === undefined ? {} : { authorName }),
+    });
     playlist.video = { sound, maxDurationMs: 60000 };
     const getPlaylist = vi.fn(async () => structuredClone(playlist));
     render(
@@ -1738,6 +1778,14 @@ describe('video playback', () => {
     expect(pause).toHaveBeenCalled();
     await advanceTime(800);
     expect(video).not.toHaveAttribute('src');
+  });
+
+  it('labels a video with its contributor', async () => {
+    const { video } = await setup({ authorName: 'Ada' });
+    await emit(video, 'loadedmetadata');
+    expect(video.dataset.state).toBe('current');
+    expect(screen.getByText('Ada')).toHaveClass('gallery__author');
+    expect(video.parentElement).toContainElement(screen.getByText('Ada'));
   });
 
   it.each(['before metadata', 'during playback'])(

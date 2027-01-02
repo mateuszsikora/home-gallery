@@ -1,7 +1,11 @@
 import { z } from 'zod';
 
 import { mediaIdSchema } from './common.js';
-import { normalizedMediaMimeTypeSchema, type MediaRecord } from './media.js';
+import {
+  authorNameSchema,
+  normalizedMediaMimeTypeSchema,
+  type MediaRecord,
+} from './media.js';
 import { API_ROUTES } from './routes.js';
 import { DEFAULT_ADMIN_SETTINGS, gallerySettingsSchema } from './settings.js';
 
@@ -15,9 +19,13 @@ export const displayVariantSchema = z.object({
 });
 export type DisplayVariant = z.infer<typeof displayVariantSchema>;
 
-/** Public media metadata intentionally excludes storage and author details. */
+/**
+ * Public media metadata intentionally excludes storage details. The author is
+ * included only while the `showAuthor` setting is on.
+ */
 export const playlistItemSchema = z.object({
   id: mediaIdSchema,
+  authorName: authorNameSchema.optional(),
   contentUrl: z.string().min(1),
   mimeType: normalizedMediaMimeTypeSchema,
   variants: z.array(displayVariantSchema).max(3).optional(),

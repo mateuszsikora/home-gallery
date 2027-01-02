@@ -248,7 +248,7 @@ An unknown or malformed media identifier is reported as `not_found`.
 
 ### Playlist and content
 
-`GET /api/playlist` exposes only enabled media. It omits contributor and internal storage metadata:
+`GET /api/playlist` exposes only enabled media. It omits internal storage metadata, and it omits contributor metadata unless the `showAuthor` setting is on:
 
 ```json
 {
@@ -299,6 +299,8 @@ Videos are left out of this response, because a gallery page that predates them 
 ```
 
 `video.sound` says whether to play videos with sound, and `video.maxDurationMs` when to leave a longer one. These values come from `videoSound` and `maxVideoDurationMs` respectively. The gallery applies changes on its next refresh. In the typed client the option is `getPlaylist({ includeVideo: true })`.
+
+While the `showAuthor` setting is `true`, an item whose media record has an `authorName` carries it as `authorName`, and the gallery shows it over the photo or video. Administration uploads never carry one. The playlist's `settings` leave `showAuthor` out, because `authorName` already tells the gallery what to show and galleries opened before the setting existed reject unknown keys.
 
 Items are listed in playlist order. `settings.playbackMode` tells the client whether to play them in that order or to shuffle them, so the response itself stays deterministic. `width` and `height` describe the stored image after its EXIF orientation has been applied, which is what lets the client resolve `settings.imageFit` per photo.
 
@@ -381,6 +383,7 @@ Only `telegramUserId` is required, and the caller cannot propose a status. The r
   "fadeDurationMs": 1500,
   "playbackMode": "shuffle",
   "imageFit": "blur",
+  "showAuthor": true,
   "videoSound": false,
   "maxVideoDurationMs": 60000,
   "maxUploadBytes": 209715200
@@ -391,7 +394,7 @@ Only `telegramUserId` is required, and the caller cannot propose a status. The r
 
 `maxUploadBytes` limits the size of every uploaded photo and video, whichever client sends it. It is an integer from 1,048,576 (1 MiB) to 1,073,741,824 (1 GiB), or `null`, the default, to use `HOME_GALLERY_MAX_UPLOAD_BYTES`. A change applies to the next upload, without a restart. Both `GET` and `PATCH` also return the read-only `effectiveMaxUploadBytes`, the limit now in force. It can be below 1 MiB, because the environment variable accepts values from 1,024 bytes. The public playlist contains neither field.
 
-Slide duration must be between 1,000 and 3,600,000 milliseconds. Fade duration must be between 0 and 10,000 milliseconds. Playback mode is `sequential` or `shuffle`.
+Slide duration must be between 1,000 and 3,600,000 milliseconds. Fade duration must be between 0 and 10,000 milliseconds. Playback mode is `sequential` or `shuffle`. `showAuthor` is a boolean that defaults to `false`, so contributor names stay out of the public playlist until an administrator turns it on.
 
 Image fit decides what the gallery does when a photo does not match the shape of the display, which is what a portrait photo on a landscape wall tablet always does:
 

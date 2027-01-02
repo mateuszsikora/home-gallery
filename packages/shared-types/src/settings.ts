@@ -51,6 +51,8 @@ export const MAX_UPLOAD_LIMIT_BYTES = 1024 * 1024 * 1024;
 
 /** Everything an administrator can change. */
 export const storedSettingsSchema = gallerySettingsSchema.extend({
+  /** Whether the gallery names the contributor of each photo and video. */
+  showAuthor: z.boolean(),
   videoSound: z.boolean(),
   maxVideoDurationMs: z.int().min(5_000).max(600_000),
   /** `null` leaves the limit to the server's environment. */
@@ -66,6 +68,7 @@ export type StoredSettings = z.infer<typeof storedSettingsSchema>;
 /** What a new installation has stored. */
 export const DEFAULT_ADMIN_SETTINGS: StoredSettings = {
   ...DEFAULT_GALLERY_SETTINGS,
+  showAuthor: false,
   videoSound: false,
   maxVideoDurationMs: 60_000,
   maxUploadBytes: null,

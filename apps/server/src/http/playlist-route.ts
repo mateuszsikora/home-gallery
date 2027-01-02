@@ -27,6 +27,7 @@ export const registerPlaylistRoute = (app: FastifyInstance): void => {
     const includeVideo = [request.query.include]
       .flat()
       .includes(PLAYLIST_VIDEO_QUERY.include);
+    const stored = app.settingsRepository.read();
     const items = [];
     for (const record of app.mediaRepository.listEnabled()) {
       if (record.mediaType === 'video' && !includeVideo) continue;
@@ -38,10 +39,15 @@ export const registerPlaylistRoute = (app: FastifyInstance): void => {
       if (app.mediaRepository.findById(record.id)?.enabled !== true) continue;
       items.push({
         ...toPlaylistItem(record),
+        // Administration uploads are labeled "Administrator", which names nobody.
+        ...(stored.showAuthor &&
+        record.source !== 'admin' &&
+        record.authorName !== undefined
+          ? { authorName: record.authorName }
+          : {}),
         ...(variants.length > 0 ? { variants } : {}),
       });
     }
-    const stored = app.settingsRepository.read();
     const playlist: PlaylistResponse = {
       items,
       // Listed one by one, so that a new administrative setting stays private.

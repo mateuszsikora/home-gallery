@@ -83,6 +83,7 @@ const settings: AdminSettings = {
   fadeDurationMs: 1_000,
   playbackMode: 'sequential',
   imageFit: 'blur',
+  showAuthor: false,
   videoSound: false,
   maxVideoDurationMs: 60000,
   maxUploadBytes: null,
@@ -897,6 +898,11 @@ describe('AdminApp', () => {
     await user.click(screen.getByRole('radio', { name: /Shuffle/ }));
     await user.click(screen.getByRole('radio', { name: /Plain black bars/ }));
     await user.click(
+      screen.getByRole('checkbox', {
+        name: /Show who sent each photo and video/,
+      }),
+    );
+    await user.click(
       screen.getByRole('button', { name: 'Save playback settings' }),
     );
 
@@ -908,6 +914,7 @@ describe('AdminApp', () => {
         fadeDurationMs: 2_000,
         playbackMode: 'shuffle',
         imageFit: 'contain',
+        showAuthor: true,
       });
     });
     expect(
