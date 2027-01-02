@@ -114,6 +114,12 @@ google-chrome --kiosk --autoplay-policy=no-user-gesture-required http://HOST:301
 
 The flag applies to every site in that browser instance. Reserve it for the kiosk. If the browser blocks audible playback, the gallery retries muted. If that also fails, it skips the clip.
 
+## Gallery as a Home Screen web app
+
+On an iPad, open the gallery in Safari and choose **Share → Add to Home Screen**. The icon opens the slideshow without browser controls; the iOS status bar stays visible above it. This works over the default plain-HTTP profile. The gallery does not keep the screen awake, so set **Settings → Display & Brightness → Auto-Lock** to **Never** on a display that should run all day. iOS keeps the status bar style from when the icon was added, so remove and re-add the icon after upgrading.
+
+Chrome on Android installs the gallery as a full-screen app only from a secure origin. Use the [supported public TLS profile](#supported-public-tls-profile) or another HTTPS reverse proxy; over the plain-HTTP profile, **Add to Home screen** creates a shortcut that opens in a normal browser tab.
+
 ## Supported public TLS profile
 
 Use this profile before exposing Home Gallery beyond a trusted LAN or authenticated private overlay. It requires two public DNS names that resolve to the deployment host and inbound TCP ports 80 and 443; UDP 443 enables HTTP/3. Caddy obtains and renews public certificates automatically. Do not use the example domains.
